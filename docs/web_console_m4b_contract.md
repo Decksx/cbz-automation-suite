@@ -67,9 +67,13 @@ one config:
   `LaunchSpec` from `command["tool_id"]` and **current** trusted inputs, with
   the executable, cwd, environment, file hashes and outcome recomputed rather
   than read from JSON. The only value it takes from the command is the sealed
-  `arguments`, and it accepts them only after a **round trip**: strip the
-  `-X utf8 -m <module> [subcommand]` prefix, parse the rest with the tool's own
-  argparse parser (`tool.parser`), map the namespace back to schema parameters,
+  `arguments`, and it accepts them only after a **round trip**: strip only the
+  interpreter/module prefix `-X utf8 -m <module>`. Parse the rest, which
+  *includes* the subcommand, with the tool's own argparse parser
+  (`tool.parser`). That parser is the top-level one, and for `maintenance`
+  (`scripts.cbz_workflows:build_parser`) it requires the `workflow` subcommand.
+  Require the parsed subcommand to equal `tool.subcommand`
+  (`SUBCOMMAND_CHANGED` otherwise), map the namespace back to schema parameters,
   re-run the path policy, and require that `build_argv` of those parameters
   reproduces the sealed arguments exactly. Any mismatch refuses with
   `ARGV_ROUND_TRIP_FAILED`. This is also the argparse-parity check §14 asks M4
