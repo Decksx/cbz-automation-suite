@@ -49,7 +49,8 @@ def test_real_job_history_details_keyboard_and_mobile_layout(jobs_console,browse
         sync_api.expect(page.locator('#job-events li')).to_have_count(2)
         sync_api.expect(page.locator('#jobs-older')).to_be_disabled()
         assert page.locator('#jobs button').all_text_contents() == [
-            'Refresh latest','Older jobs','fixture','fixture','fixture','Later events']
+            'Refresh latest','Older jobs','fixture','fixture','fixture',
+            'Cancel before start','Refresh job','Recheck uncertain job','Save note','Later events']
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         sync_api.expect(page.locator('#job-detail')).to_be_visible()
@@ -67,6 +68,8 @@ def test_job_pages_loading_errors_and_untrusted_text(jobs_console,browser):
     injection = '<img src=x onerror="window.injected=true">'
     def handle(route):
         request = route.request
+        if re.search(r'/api/jobs/[^/]+/(?:stream|log)(?:\?|$)', request.url):
+            return route.fulfill(status=404,json={'error':'LOG_UNAVAILABLE','message':'No fixture log'})
         requests.append(request.url.split('/api/jobs',1)[1])
         assert request.headers.get('x-session-key')
         if mode[0] == 'slow':
