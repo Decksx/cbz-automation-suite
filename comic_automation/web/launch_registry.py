@@ -4,10 +4,12 @@ The job store's immutable command keeps ``tool_id``, the admitted
 classification and the ``seal``, but no browser parameters. So one
 ``LaunchRegistry`` provides both trusted callables:
 
-* ``verify(supplied)`` is the store's admission ``verifier``. It resolves the
-  browser's parameters, applies the path policy, builds the ``LaunchSpec`` and
-  returns a ``VerifiedRequest`` whose classification comes from the schema and
-  the resolved values, never from the browser.
+* ``preview(supplied)`` builds, seals and classifies ``{tool, params}`` and
+  admits nothing. ``verify_admission(supplied)`` is the store's production
+  ``verifier`` (M4c). It also needs the previewed seal digest and a strict
+  boolean confirmation, and rebuilds the seal in the same call the store
+  persists. Both resolve the browser's parameters, apply the path policy and
+  classify from the schema and the resolved values, never from the browser.
 * ``reconstruct(command)`` is the runner's ``registry``. It rebuilds the spec
   from current trusted inputs. Before any of the schema's metadata is used, it
   checks the schema file and then the entry source against their seals. The
@@ -38,14 +40,16 @@ import importlib.util
 import io
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 from .argv import ArgvError, build_argv, resolve_params
 from .config import REPO_ROOT
 from .jobs.launch_spec import FileSeal, LaunchSpec
-from .jobs.store import JobRefused, VerifiedRequest
+from .jobs.store import JobRefused, VerifiedRequest, _digest, _json
 from .path_policy import PathRefused, check_paths
 from .tool_schema import SCHEMA_DIR, SchemaError, Tool, _reject_duplicate_keys, load_registry, validate_tool
 
@@ -67,6 +71,30 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+ADMISSION_KEYS = frozenset({"tool", "params", "expect_seal_digest", "confirm_normal_run"})
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class ParamRefused(JobRefused):
+    """A refusal that belongs to one parameter; ``key`` lets a preview place it beside its field."""
+
+    def __init__(self, code: str, key: str | None = None):
+        super().__init__(code)
+        self.key = key
+
+
+class Preview(NamedTuple):
+    """What the operator saw: the request that would be admitted, its seal digest and the exact command."""
+    request: VerifiedRequest
+    seal_digest: str
+    display: str
+
+
+def seal_digest(seal: Mapping[str, Any]) -> str:
+    """The digest the job store records for a seal (store._digest over store._json)."""
+    return _digest(_json(dict(seal)).encode())
+
+
 def tool_from_bytes(data: bytes, *, origin: str) -> Tool:
     """Parse a schema from bytes already checked against its seal (no second read of the file)."""
     try:
@@ -74,6 +102,15 @@ def tool_from_bytes(data: bytes, *, origin: str) -> Tool:
         return validate_tool(raw, origin=origin)
     except (UnicodeDecodeError, json.JSONDecodeError, SchemaError) as exc:
         raise JobRefused("LAUNCH_INPUT_CHANGED:registry") from exc
+
+
+def watcher_unknown() -> None:
+    """M4c's watcher observation: always unknown, until M6 supplies a mutex/process probe.
+
+    None (not False) is what the store's §5.4 matrix treats as "can't confirm the
+    watcher is absent", so writing tasks refuse and read-only tasks may run.
+    """
+    return None
 
 
 def exit_code_outcome(code: int) -> str:
@@ -141,11 +178,14 @@ class LaunchRegistry:
         try:
             values = resolve_params(tool, supplied)
         except ArgvError as exc:
-            raise JobRefused("INVALID_PARAMETERS") from exc
+            # ArgvError messages start with '<tool>.<key>:' for a parameter fault.
+            where = str(exc).split(":", 1)[0]
+            key = where.split(".", 1)[1] if where.startswith(tool.id + ".") else None
+            raise ParamRefused("INVALID_PARAMETERS", key) from exc
         try:
             return check_paths(tool, values, self.paths, **self.fs)
         except PathRefused as exc:
-            raise JobRefused(exc.code) from exc
+            raise ParamRefused(exc.code, exc.key) from exc
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()
@@ -165,18 +205,48 @@ class LaunchRegistry:
 
     # --- the two trusted callables -------------------------------------------------------
 
-    def verify(self, supplied: Mapping[str, Any]) -> VerifiedRequest:
-        """Admission: browser parameters in, a sealed and classified request out."""
-        if not isinstance(supplied, Mapping) or set(supplied) != {"tool", "params"} \
-                or not isinstance(supplied["params"], Mapping):
+    def _build(self, tool_id: Any, params: Any) -> tuple[LaunchSpec, VerifiedRequest]:
+        if not isinstance(params, Mapping):
             raise JobRefused("INVALID_REQUEST")
-        tool = self.tool(supplied["tool"])
-        values = self._values(tool, supplied["params"])
+        tool = self.tool(tool_id)
+        values = self._values(tool, params)
         spec = self.spec(tool, values)
         c = self.classify(tool, values)
-        return VerifiedRequest(tool_id=tool.id, operator=self.operator, seal=spec.seal_document(),
-                               kind=c["kind"], readonly=c["readonly"], dry_run=c["dry_run"],
-                               effects=tuple(c["effects"]))
+        request = VerifiedRequest(tool_id=tool.id, operator=self.operator, seal=spec.seal_document(),
+                                  kind=c["kind"], readonly=c["readonly"], dry_run=c["dry_run"],
+                                  effects=tuple(c["effects"]))
+        return spec, request
+
+    def preview(self, supplied: Mapping[str, Any]) -> Preview:
+        """Non-admitting seam: build, seal and classify ``{tool, params}``; persist nothing.
+
+        An operator previews a writing command here before deciding to confirm it.
+        """
+        if not isinstance(supplied, Mapping) or set(supplied) != {"tool", "params"}:
+            raise JobRefused("INVALID_REQUEST")
+        spec, request = self._build(supplied["tool"], supplied["params"])
+        return Preview(request, seal_digest(request.seal),
+                       subprocess.list2cmdline([str(spec.executable), *spec.arguments]))
+
+    def verify_admission(self, supplied: Mapping[str, Any]) -> VerifiedRequest:
+        """The ONLY production admission verifier (M4c contract §2).
+
+        Requires exactly ``{tool, params, expect_seal_digest, confirm_normal_run}``,
+        so a direct ``Supervisor.submit`` cannot bypass preview binding. The seal is
+        rebuilt here, in the same call whose result the store persists, so the
+        persisted seal is the previewed one or nothing is admitted.
+        """
+        if not isinstance(supplied, Mapping) or set(supplied) != ADMISSION_KEYS:
+            raise JobRefused("INVALID_REQUEST")
+        expected, confirmed = supplied["expect_seal_digest"], supplied["confirm_normal_run"]
+        if not isinstance(expected, str) or not _DIGEST.fullmatch(expected) or type(confirmed) is not bool:
+            raise JobRefused("INVALID_REQUEST")
+        _, request = self._build(supplied["tool"], supplied["params"])
+        if seal_digest(request.seal) != expected:
+            raise JobRefused("PREVIEW_STALE")
+        if not request.readonly and not confirmed:
+            raise JobRefused("CONFIRMATION_REQUIRED")
+        return request
 
     def _sealed(self, seal: Mapping[str, Any], role: str) -> str:
         found = [f for f in seal.get("files", ()) if isinstance(f, Mapping) and f.get("role") == role]
