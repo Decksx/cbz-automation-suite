@@ -15,8 +15,8 @@
 port = 0
 
 [paths]                      # path parameters must sit under a root of their role
-library      = ['\\tower\media\comics', 'Z:\comics']
-quarantine   = ['Z:\comics\_resolver_quarantine']
+library      = ['X:\Comix', 'X:\Manga', 'X:\Graphic Novels', 'X:\DC', 'X:\Marvel']
+quarantine   = ['X:\_resolver_quarantine', 'F:\_quarantine']   # new comic quarantines go on F: (hive #6872)
 decensor_archive = ['F:\ai-decensor-originals']
 readiness_hold = []          # empty: holds stay off (the watcher's own default)
 database     = ['G:\ComicAutomation\database']   # planner --database
