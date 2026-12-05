@@ -37,3 +37,27 @@ proposed integration decision, not implemented by this checkpoint. Do not
 claim streams enforce expiry until the real SecretStore predicate is wired.
 
 No live console, desktop checkout, queue or library change was made here.
+
+## HTTP integration implemented (2026-12-05 UTC)
+
+The next candidate adds the protected SSE and polling routes, current-nonce
+binding after capacity reservation, the supervisor's initialization/drain
+ownership, 16 bounded HTTP workers and the named eight-hour monotonic session
+lifetime. The transport details and polling-progress limitation are in
+`web_console_job_log_http.md`; D4 remains unimplemented.
+
+Focused response/security/route/expiry/socket tests: 108 passed. Adjacent
+supervisor/log-route/socket check: 34 passed / 2 host-dependent skips. The
+existing shared-reader tests also passed during integration; a fixture unpack
+error and a startup-close error vocabulary regression were corrected before
+the final candidate. The socket capacity test accepts best-effort 503 or the
+observed Windows reset at total worker saturation, while requiring strict JSON
+success with eight streams and a strict ninth-stream 429.
+
+Nine integration mutants killed: expiry during delivery, expiry on new HTTP
+requests, HEAD opening a subscription, stream-cap bypass, missing manager close,
+missing settling-reader wait, hiding a vanished polled index, ignoring a
+polling generation change and removing JSON worker reserve. Source bytes were
+restored after each probe; evidence is in the owner's scratch area. These are
+in addition to the earlier three response-adapter mutants. Broad checks, CI,
+independent exact-head review and pinned merge are still pending at this entry.
