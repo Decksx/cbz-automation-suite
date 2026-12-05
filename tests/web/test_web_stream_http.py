@@ -10,12 +10,14 @@ import threading
 import pytest
 
 from comic_automation.web import server
+from comic_automation.web.security import SESSION_TTL_SECONDS
 from comic_automation.web.jobs.log_service import JobLogs
 from comic_automation.web.jobs.stream_manager import Subscription
 from test_web_log_service import service
 from test_web_job_observations import active
 from test_web_stream_routes import stream_app
 from test_web_stream_manager import eventually
+from web_support import login
 
 
 @contextmanager
@@ -172,3 +174,38 @@ def test_total_http_request_workers_are_bounded(stream_app, monkeypatch):
             for stream in sockets:
                 stream.close()
         eventually(lambda: http._request_slots._value == server.MAX_REQUEST_THREADS)
+
+
+def test_unproved_http_thread_start_retains_its_capacity_reservation(monkeypatch):
+    http = object.__new__(server._Server)
+    http._request_slots = threading.BoundedSemaphore(server.MAX_REQUEST_THREADS)
+
+    def failed_start(*args):
+        raise RuntimeError("fixture interrupted thread birth")
+
+    monkeypatch.setattr(server.ThreadingMixIn, "process_request", failed_start)
+    with pytest.raises(RuntimeError, match="thread birth"):
+        http.process_request(object(), ("127.0.0.1", 0))
+    assert http._request_slots._value == server.MAX_REQUEST_THREADS - 1
+
+
+def test_open_http_stream_emits_one_final_expiry_frame(stream_app, service, monkeypatch):
+    app, _, owner = stream_app
+    now = [10.0]
+    app.secrets.monotonic = lambda: now[0]
+    auth, _ = login(app)
+    job_id = service[2]["job_id"]
+    before = owner.store.get(job_id), owner.store.events(job_id)
+    with serving(app, owner, monkeypatch):
+        connection, response = request(app, auth, f"/api/jobs/{job_id}/stream")
+        try:
+            assert response.status == 200
+            assert response.readline() == b"event: state\n"
+            now[0] += SESSION_TTL_SECONDS
+            tail = response.read()
+            assert tail.count(b'"code":"SESSION_EXPIRED"') == 1
+            assert before == (owner.store.get(job_id), owner.store.events(job_id))
+        finally:
+            response.close()
+            connection.close()
+        eventually(lambda: owner.streams.stats()["slots"] == 0)
