@@ -56,6 +56,7 @@ from http.cookies import CookieError, SimpleCookie
 from typing import Callable, Mapping
 
 BOOTSTRAP_TTL_SECONDS = 60
+SESSION_TTL_SECONDS = 8 * 60 * 60
 MAX_BODY_BYTES = 64 * 1024
 SESSION_COOKIE_PREFIX = "cbz_console_"
 # A body naming any of these is refused outright (§9 "Input"): the browser never
@@ -121,6 +122,8 @@ class SecretStore:
     _codes: dict[str, float] = field(default_factory=dict)
     _sessions: list[Session] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    monotonic: Callable[[], float] = time.monotonic
+    _session_deadlines: dict[str, tuple[Session, float]] = field(default_factory=dict)
 
     def check_launcher_secret(self, presented: str | None) -> bool:
         return same(presented, self.launcher_secret)
@@ -156,7 +159,18 @@ class SecretStore:
                           secrets.token_hex(8))
         with self._lock:
             self._sessions.append(session)
+            self._session_deadlines[session.public_id] = (session, self.monotonic() + SESSION_TTL_SECONDS)
         return session
+
+    def session_valid(self, session: Session) -> bool:
+        """Check this run's exact session against its absolute monotonic deadline.
+
+        A stream receives this in-memory predicate, never a client-supplied
+        expiry or a database lookup. Browser activity cannot extend a session.
+        """
+        with self._lock:
+            entry = self._session_deadlines.get(session.public_id)
+            return entry is not None and entry[0] is session and self.monotonic() < entry[1]
 
     def session_for(self, cookies: Mapping[str, str], browser_key: str | None) -> Session | None:
         """The session whose browser key matches and whose own cookie is present and matches.
@@ -169,6 +183,10 @@ class SecretStore:
                 # Both halves compared for every session, so timing reveals neither.
                 if same(browser_key, s.browser_key) & same(cookies.get(s.cookie_name), s.session_id):
                     found = s
+            if found is not None:
+                entry = self._session_deadlines.get(found.public_id)
+                if entry is None or self.monotonic() >= entry[1]:
+                    raise RequestRefused(401, "SESSION_EXPIRED", "Session expired. Relaunch the console to sign in.")
             return found
 
     def all_secret_values(self) -> list[str]:
