@@ -2,6 +2,7 @@
 import pytest
 
 from comic_automation.web.jobs.log_service import JobLogs
+from comic_automation.web.jobs.store import JobRefused
 from test_web_job_observations import active, ONE
 from test_web_log_service import service
 from test_web_stream_routes import stream_app
@@ -75,3 +76,46 @@ def test_a_polled_zero_byte_index_that_vanishes_is_unavailable_even_at_generatio
         (service[1].path / "jobs" / service[2]["job_id"] / "log" / "index.json").unlink()
         second = call(app, "GET", path, headers=auth)
         assert second.status == 503 and second.json["error"] == "LOG_UNAVAILABLE"
+
+
+def test_polling_rejects_a_real_lifecycle_change_during_source_read(stream_app, service, monkeypatch):
+    _, _, owner = stream_app
+    row = owner.store.get(service[2]["job_id"])
+    original = JobLogs.read_page
+
+    def changing(source, **options):
+        page = original(source, **options)
+        # Use the supported pre-tool stop: it increments lifecycle version
+        # while keeping nonce and observation generation unchanged.
+        owner.stop_job(row["job_id"], row["nonce"], row["state_version"], actor="operator")
+        return page
+
+    monkeypatch.setattr(JobLogs, "read_page", changing)
+    with pytest.raises(JobRefused, match="^LOG_VIEW_CHANGED$"):
+        owner.read_log(row["job_id"])
+    assert owner.store.get(row["job_id"])["state_version"] > row["state_version"]
+    assert owner.streams.observations.snapshot(row["job_id"], row["nonce"])["generation"] == 0
+
+
+def test_polling_rejects_nonce_replacement_after_its_last_observation_read(stream_app, service, monkeypatch):
+    _, _, owner = stream_app
+    row = owner.store.get(service[2]["job_id"])
+    original = owner.streams.observations.snapshot
+    reads = 0
+
+    def changing(*args, **kwargs):
+        nonlocal reads
+        value = original(*args, **kwargs)
+        reads += 1
+        if reads == 2:
+            # Nonces are immutable in supported writes. Inject identity
+            # replacement after the snapshot's own nonce check to exercise
+            # the final row fence rather than that earlier check.
+            replacement = "0" * 32 if row["nonce"] != "0" * 32 else "1" * 32
+            with owner.store._home(), owner.store._write() as db:
+                db.execute("UPDATE jobs SET nonce=? WHERE job_id=?", (replacement, row["job_id"]))
+        return value
+
+    monkeypatch.setattr(owner.streams.observations, "snapshot", changing)
+    with pytest.raises(JobRefused, match="^LOG_VIEW_CHANGED$"):
+        owner.read_log(row["job_id"])
