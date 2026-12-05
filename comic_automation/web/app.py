@@ -237,6 +237,10 @@ class ConsoleApp:
         job_response = dispatch(self, req)
         if job_response is not None:
             return job_response
+        from .tool_routes import dispatch as tool_dispatch  # M4c: same gates as the job routes
+        tool_response = tool_dispatch(self, req)
+        if tool_response is not None:
+            return tool_response
         handler = self.routes.get(("GET" if method == "HEAD" else method, path))
         if handler is None:
             if any(p == path for (_, p) in self.routes):
