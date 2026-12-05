@@ -20,7 +20,9 @@ from web_support import write_config
 def test_the_shipped_example_loads_and_every_value_has_a_source():
     cfg = load_console_config(EXAMPLE_CONFIG, environ={})
     assert cfg.port == DEFAULT_PORT
-    assert cfg.paths["library"] == ("\\\\tower\\media\\comics", "Z:\\comics")
+    # The live post-migration layout (2026-12-04): the X: libraries, and quarantine on X: and F:.
+    assert cfg.paths["library"] == ("X:\\Comix", "X:\\Manga", "X:\\Graphic Novels", "X:\\DC", "X:\\Marvel")
+    assert cfg.paths["quarantine"] == ("X:\\_resolver_quarantine", "F:\\_quarantine")
     report = cfg.report()
     assert report["server.port"] == {"value": DEFAULT_PORT, "source": "console.toml", "editable": False,
                                      "restart_required": True}
