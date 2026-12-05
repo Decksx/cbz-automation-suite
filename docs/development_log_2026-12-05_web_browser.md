@@ -62,3 +62,27 @@ Protocol and remaining acceptance gates: web_console_browser_logs.md. The
 fixture traffic does not prove real-tool durability while the server is down.
 Manual accessibility and detached-runner acceptance remain untested. A fresh
 broad result and exact-head review/CI are required before merge.
+
+## Restart and backlog catch-up
+
+Full tests/web at 8bdc472 completed: 1,137 passed / 3 skipped / one failure,
+475.03s. The sole failure is the previously reproduced local Playwright browser
+defaults assertion; this is a qualified predecessor result.
+
+The real contained-fixture restart witness now passes (132.70s): the HTTP
+server stops before the fixture tool writes 52,428,800 bytes; receipt and index
+prove contiguous durable coverage with zero gaps; a newly launched server and
+browser recover the exact cursor with bounded DOM/cache. No detached birth or
+Job Object escape occurs. Early scratch drafts rejected an invalid drain budget,
+or hit the normal uncertain/drain guard with an unpaced burst. The final paced
+fixture uses durable-index handshakes and unchanged production budgets.
+
+That acceptance exposed slow catch-up: live shared-reader cadence and an idle
+delay between every polling page made old complete logs take minutes to load.
+The view now cancels a complete-but-unread stream into paged catch-up, drains
+advancing pages immediately and waits only on no-progress pages. Three browser
+witnesses pass. Asset-only mutants of bulk draining, the no-progress guard and
+the stream-to-pages switch fail 2, 1 and 1 tests respectively; repository bytes
+remain untouched by those probes. A fresh broad run at the follow-up head is
+required. Manual accessibility and actual desktop maintenance launch remain
+unclaimed; fixture acceptance is not that production proof.
