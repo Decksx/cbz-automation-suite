@@ -26,7 +26,14 @@ except the two wiring call sites named in §1, which codex-lead owns and reviews
 - **Server** (`server.py`, where `Supervisor(state)` is built): build one
   `LaunchRegistry(config.paths, config.python_executable)` from the console
   config the server already loaded, and pass
-  `Supervisor(state, verifier=registry.verify, watcher_observation=watcher_unknown)`.
+  `Supervisor(state, verifier=registry.verify_admission, watcher_observation=watcher_unknown,
+  outcome_mapper=exit_code_outcome)`.
+  - The outcome mapper is the same trusted `exit-code-v1` mapper the runner's
+    spec uses. `reconcile_once` passes it to recovery
+    (`receipts.read_for_recovery`), so a receipt published by a runner whose
+    finalization was interrupted by a server or runner stop still imports as
+    exactly one terminal result. Native absence and every existing receipt gate
+    are unchanged.
   - `watcher_unknown` returns `None`. Under the existing matrix, **only
     read-only tasks** (dry runs) can be admitted until M6 supplies a real
     watcher probe. A writing run refuses as watcher-unknown. That is the
@@ -35,8 +42,17 @@ except the two wiring call sites named in §1, which codex-lead owns and reviews
 - **Runner** (`runner.main`): load the console config from the inspected state
   home (`console.toml`, the same file the server read), build the same
   `LaunchRegistry`, and pass `registry=registry.reconstruct` to `Runner.start`.
-  - If the config changed between admission and launch, reconstruction no
-    longer matches the seal and the claim refuses. Nothing is relaunched.
+  - Not every config edit invalidates a job. M4b seals the launch, not the
+    whole `console.toml`. A claim refuses, and nothing is relaunched, only when
+    a **launch-affecting** input changed between admission and launch:
+    - the interpreter (`[python] executable`, or the interpreter's bytes);
+    - the rebuilt environment;
+    - the entry source or the schema file;
+    - a path parameter that the current `[paths]` roots no longer allow.
+
+    Unrelated edits (the port, another role's roots) leave the rebuilt spec
+    identical, and the claim proceeds. There is deliberately no whole-config
+    fingerprint.
   - The registry is still built in code; argv and import paths can't select it.
 
 ## 2. API (new `tool_routes.py`, dispatched like `job_routes`)
@@ -48,20 +64,30 @@ once merged), CSRF on POST, and the `argv`/`cmd`/`command` refusal.
 |---|---|
 | `GET /api/tools` | `[{id, label, domain, kind, effects, dry_run_supported, launchable}]` from the schema registry; `launchable` is `id in SUPPORTED_TOOLS` |
 | `GET /api/tools/{id}` | `{schema, defaults}`: the validated schema and its resolved default values. Saved params and last job arrive with M7 |
-| `POST /api/tools/{id}/preview` `{params}` | Runs `verify` **without admission**. Returns `{seal_digest, display, dry_run, readonly, effects, stop}` where `seal_digest` is the store's own digest of the seal and `display` is the interpreter plus `subprocess.list2cmdline(arguments)`, the exact launch. A refusal returns 422 `{errors: [{key, code, message}]}` |
-| `POST /api/tools/{id}/runs` `{params, seal_digest, confirm_normal_run?}` | Admits through `Supervisor.submit` and returns 202 `{job_id}` |
+| `POST /api/tools/{id}/preview` `{params}` | Calls the **non-admitting** `registry.preview`. Returns `{seal_digest, display, dry_run, readonly, effects, stop}`, where `seal_digest` is the store's own digest of the seal and `display` is `subprocess.list2cmdline([executable, *arguments])`, the exact launch. A refusal returns 422 `{errors: [{key, code, message}]}` |
+| `POST /api/tools/{id}/runs` `{params, seal_digest, confirm_normal_run}` | Admits through `Supervisor.submit` and returns 202 `{job_id}` |
 
-**Run-time checks happen inside admission, not before it.** `verify` takes the
-optional `expect_seal_digest` and `confirm_normal_run` from the route.
-`Supervisor.submit` passes them to the store's verifier, so both are checked
-in the same call that builds the seal the store persists:
+**Two seams.** `LaunchRegistry` exposes:
 
-- If the rebuilt seal's digest differs from the previewed one, `verify` refuses
-  `PREVIEW_STALE` before anything is persisted. A check done in the route, and
-  then a second `verify` inside admission, could admit a different seal than the
-  one the operator saw.
-- A writing run needs `confirm_normal_run: true`, otherwise `verify` refuses
-  `CONFIRMATION_REQUIRED`.
+- **`preview(supplied)`**: builds and classifies with `{tool, params}` and
+  admits nothing. An operator can preview a writing command before deciding to
+  confirm it.
+- **`verify_admission(supplied)`**: the **only** production admission
+  verifier. It requires exactly `{tool, params, expect_seal_digest,
+  confirm_normal_run}`, so preview binding can't be bypassed by calling
+  `Supervisor.submit` or the store directly without a digest:
+  - `expect_seal_digest` must be 64 lowercase hex characters, otherwise
+    `INVALID_REQUEST`.
+  - `confirm_normal_run` must be a real `bool` (`type(x) is bool`). `1`,
+    `"true"` and `null` refuse as `INVALID_REQUEST`.
+  - It rebuilds the seal in the same call that the store persists. A digest
+    differing from the previewed one refuses `PREVIEW_STALE` before anything is
+    written. A route check followed by a second build inside admission could
+    admit a seal the operator never saw.
+  - A writing run with `confirm_normal_run: false` refuses
+    `CONFIRMATION_REQUIRED`.
+
+Existing trusted fixture verifiers keep their own seam for tests.
 
 `params` must not name `fixed` parameters, as `resolve_params` already enforces.
 
@@ -92,14 +118,28 @@ message names both possibilities.
 - A preview persists nothing, so the job table is unchanged.
 - A stale digest refuses with no job row created, including when the inputs
   change between preview and run (schema or interpreter changed in a fixture).
+- The direct service and verifier are tested, not only HTTP:
+  `Supervisor.submit` or `verify_admission` with a missing, malformed or
+  uppercase digest, and with `confirm_normal_run` of `1`, `"true"`, `null` or
+  missing, each refuses with no job row.
 - A writing run without confirmation refuses, and with confirmation it still
   refuses as `INCOMPATIBLE` while the watcher is unknown.
-- `runner.main` with the production registry accepts an admitted dry-run
-  command and refuses one whose config changed (fixture launch, no real tool).
+- `runner.main` with the production registry:
+  - accepts an admitted dry-run command;
+  - refuses after each launch-affecting change: interpreter, schema, entry
+    source, and a root removed from `[paths]`;
+  - **proceeds** after a port-only edit.
+
+  These are fixture launches, with no real tool.
+- Recovery with the production outcome mapper: a receipt published before
+  finalization, then a server restart and `reconcile_once`, imports exactly one
+  terminal result.
 - One gated **acceptance**: a real `maintenance --dry-run` admitted through
   `/runs` against a temporary library runs to `succeeded`, and its log is
-  readable. It runs where detached births are allowed (CI), skips in a
-  job-object shell, and is recorded as such.
+  readable. It runs where detached births are allowed (CI), and skips in a
+  job-object shell without escaping the inherited Job Object. **A skip is an
+  explicit untested gate, not proof that the first usable runner works.** The
+  PR records the actual CI or host result.
 - Every new guard is mutation-proven.
 
 ## 5. Out of scope
