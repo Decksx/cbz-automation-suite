@@ -100,9 +100,10 @@ class Subscription:
         except StreamClosed:
             self.close()
             if not self.error_sent and self.reason in {
-                    "LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED"}:
+                    "LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED",
+                    "SESSION_INVALID"}:
                 self.error_sent = True
-                return error_frame(self.reason)
+                return error_frame("SESSION_EXPIRED" if self.reason == "SESSION_INVALID" else self.reason)
             raise StopIteration
         except BaseException:
             self.close()
