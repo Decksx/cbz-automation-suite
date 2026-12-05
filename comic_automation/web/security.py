@@ -123,6 +123,8 @@ class SecretStore:
     _sessions: list[Session] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     monotonic: Callable[[], float] = time.monotonic
+    # One per launcher bootstrap, retained for this server run so old tabs get
+    # SESSION_EXPIRED and all old credentials remain covered by redaction.
     _session_deadlines: dict[str, tuple[Session, float]] = field(default_factory=dict)
 
     def check_launcher_secret(self, presented: str | None) -> bool:
