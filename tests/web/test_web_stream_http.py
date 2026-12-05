@@ -6,6 +6,7 @@ import os
 import socket
 import struct
 import threading
+import time
 
 import pytest
 
@@ -202,7 +203,20 @@ def test_open_http_stream_emits_one_final_expiry_frame(stream_app, service, monk
             assert response.status == 200
             assert response.readline() == b"event: state\n"
             now[0] += SESSION_TTL_SECONDS
-            tail = response.read()
+            # Heartbeats can keep read() alive forever if expiry regresses;
+            # bound the whole receive, not just each socket read's idle time.
+            deadline = time.monotonic() + 5
+            chunks = []
+            while time.monotonic() < deadline:
+                line = response.readline(4097)
+                if not line:
+                    break
+                assert len(line) <= 4096
+                chunks.append(line)
+                assert sum(map(len, chunks)) <= 65536
+            else:
+                pytest.fail("expired stream did not close within five seconds")
+            tail = b"".join(chunks)
             assert tail.count(b'"code":"SESSION_EXPIRED"') == 1
             assert before == (owner.store.get(job_id), owner.store.events(job_id))
         finally:
