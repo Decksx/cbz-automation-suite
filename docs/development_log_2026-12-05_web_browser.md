@@ -23,3 +23,14 @@ Next: authenticated fetch helper using X-Session-Key and Last-Event-ID headers,
 bounded textContent log rendering, job-selection abort ownership, cursor and
 state/progress dedup storage, polling fallback and installed Edge acceptance.
 The D3b transport and M4c run routes retain their separate merge/rollout gates.
+
+## Bounded expiry regression witness
+
+Claude's final #221 review approved 01df954 and noted that removing the session
+deadline made the real HTTP test hang. Its fixture emits frequent heartbeats,
+so a socket idle timeout cannot bound response.read(). The test now reads
+bounded lines under a five-second total deadline and caps the retained bytes.
+All five HTTP tests pass. A process-local mutant removing only session_valid's
+deadline now fails at the explicit five-second assertion and finishes in
+15.03s including fixture cleanup. No application source changed, no repository
+source mutation was used, and no detached runner was born by this check.
