@@ -126,14 +126,14 @@ def test_an_edited_seal_field_fails_seal_validation(registry, library):
     assert refused(lambda: runner_reconstruct(command, registry.reconstruct)) == "RECONSTRUCTED_LAUNCH_CHANGED"
 
 
-def test_a_schema_file_changed_after_admission_fails_seal_validation(library, tmp_path):
+def test_a_schema_file_changed_after_admission_is_refused_before_its_metadata_is_used(library, tmp_path):
     schemas = tmp_path / "schemas"
     schemas.mkdir()
     (schemas / "maintenance.json").write_bytes((SCHEMA_DIR / "maintenance.json").read_bytes())
     reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
     command = admitted(reg, {"root": str(library / "Series")})
     (schemas / "maintenance.json").write_bytes((SCHEMA_DIR / "maintenance.json").read_bytes() + b"\n")
-    assert refused(lambda: runner_reconstruct(command, reg.reconstruct)) == "RECONSTRUCTED_LAUNCH_CHANGED"
+    assert refused(lambda: runner_reconstruct(command, reg.reconstruct)) == "LAUNCH_INPUT_CHANGED:registry"
 
 
 # --- trusted inputs and refusals ---------------------------------------------------------------
@@ -179,13 +179,17 @@ def fake_tool(tmp_path, monkeypatch, library):
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
     marker = tmp_path / "imported.txt"
+    factory_marker = tmp_path / "other_factory_called.txt"
     (pkg / "tool.py").write_text(
         "import argparse, pathlib\n"
         f"pathlib.Path({str(marker)!r}).write_text('imported')\n"
         "def build_parser():\n"
         "    p = argparse.ArgumentParser(); s = p.add_subparsers(dest='workflow', required=True)\n"
         "    m = s.add_parser('maintenance'); m.add_argument('root'); m.add_argument('--dry-run', action='store_true')\n"
-        "    return p\n")
+        "    return p\n"
+        "def other_parser():\n"
+        f"    pathlib.Path({str(factory_marker)!r}).write_text('called')\n"
+        "    return build_parser()\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     schemas = tmp_path / "schemas"
     schemas.mkdir()
@@ -216,6 +220,21 @@ def test_a_changed_entry_source_is_refused_before_the_parser_is_imported(fake_to
     (pkg / "tool.py").write_text((pkg / "tool.py").read_text() + "# changed\n")
     assert refused(lambda: reg.reconstruct(command)) == "LAUNCH_INPUT_CHANGED:source"
     assert not marker.exists()                                  # no code from the changed file ran
+
+
+def test_a_schema_only_parser_factory_change_runs_nothing_before_refusal(fake_tool, library):
+    # Codex #222 review: a fresh registry reading a schema that now names another factory in
+    # the same (unchanged) module must refuse before importing the module or calling the factory.
+    pkg, marker, schemas, write_schema = fake_tool
+    write_schema("m4bfake.tool:build_parser")
+    reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
+    request = reg.verify({"tool": "fake", "params": {"root": str(library)}})
+    command = {"tool_id": "fake", "kind": request.kind, "readonly": request.readonly,
+               "dry_run": request.dry_run, "effects": list(request.effects), "seal": dict(request.seal)}
+    write_schema("m4bfake.tool:other_parser")
+    fresh = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
+    assert refused(lambda: fresh.reconstruct(command)) == "LAUNCH_INPUT_CHANGED:registry"
+    assert not marker.exists() and not (marker.parent / "other_factory_called.txt").exists()
 
 
 def test_a_parser_outside_the_entry_module_is_not_sealed(fake_tool, library):
