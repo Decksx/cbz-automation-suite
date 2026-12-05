@@ -81,11 +81,11 @@ class _Server(ThreadingMixIn, WSGIServer):
             finally:
                 self.shutdown_request(request)
             return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self._request_slots.release()
-            raise
+        # ThreadingMixIn cannot prove whether a failed/interrupted start had
+        # native birth. Only the worker finalizer releases this reservation;
+        # an unproved start retains one until process exit rather than allowing
+        # repeated start failures to exceed the worker cap.
+        super().process_request(request, client_address)
 
     def process_request_thread(self, request, client_address):
         """Release the worker slot even on a disconnect or request timeout."""
