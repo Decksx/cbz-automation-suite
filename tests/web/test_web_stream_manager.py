@@ -109,6 +109,8 @@ def test_session_expiry_discards_pending_delivery_and_releases_idle_reader(servi
         member = subscribe(value, service, session_valid=lambda: valid[0])
         assert next(member).startswith(b"event: state")
         valid[0] = False  # Progress/status frames are buffered, but must not escape.
+        expired = next(member)
+        assert b'"code":"SESSION_EXPIRED"' in expired and b"id:" not in expired
         with pytest.raises(StopIteration):
             next(member)
         eventually(lambda: value.stats()["readers"] == 0)
