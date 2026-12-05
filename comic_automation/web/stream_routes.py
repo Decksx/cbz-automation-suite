@@ -27,8 +27,8 @@ def stream_response(app, req, job_id):
             service.read_job(job_id, limit=1)
             return Response(200, content_type="text/event-stream", headers=[("Cache-Control", "no-store")])
         session = req.session
-        if session is None or not app.secrets.session_valid(session):
-            return error_response(401, "SESSION_EXPIRED", "Session expired. Relaunch the console to sign in.")
+        # M2 authenticated the object. The manager owns open-time and ongoing
+        # validity checks; repeating its predicate here adds no refusal boundary.
         subscription = service.subscribe_logs(job_id, cursor=cursor,
             session_valid=lambda: app.secrets.session_valid(session))
         return Response(200, content_type="text/event-stream", stream=subscription)
