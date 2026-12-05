@@ -72,6 +72,8 @@ def test_stream_owns_close_before_iteration_and_rechecks_real_session_expiry(str
         assert next(body).startswith(b"event: state")
         now[0] += SESSION_TTL_SECONDS
         # Progress/status frames are buffered, but expired auth cannot deliver them.
+        expired = next(body)
+        assert b'"code":"SESSION_EXPIRED"' in expired and b"id:" not in expired
         with pytest.raises(StopIteration):
             next(body)
         eventually(lambda: owner.streams.stats()["slots"] == 0)
@@ -134,6 +136,7 @@ def test_expiry_only_ends_browser_access_to_a_running_job(stream_app, service):
         try:
             next(body)
             now[0] += SESSION_TTL_SECONDS
+            assert b'"code":"SESSION_EXPIRED"' in next(body)
             with pytest.raises(StopIteration):
                 next(body)
             eventually(lambda: owner.streams.stats()["slots"] == 0)
