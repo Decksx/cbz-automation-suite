@@ -61,5 +61,27 @@ button:disabled { color: var(--muted); cursor: default; }
 .job-id { display: block; font: .75rem var(--mono); margin-top: .35rem; overflow-wrap: anywhere; }
 #job-detail { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: .5rem; }
 
+/* Tool runner (M5) */
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+h3 { font-size: 1rem; margin: .25rem 0 .5rem; }
+input, select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: .35rem .5rem; }
+input[type="checkbox"] { accent-color: var(--accent); width: 1.05rem; height: 1.05rem; padding: 0; margin: 0 .5rem 0 0; vertical-align: middle; }
+input[aria-invalid="true"], fieldset[aria-invalid="true"] { border-color: var(--accent); }
+.tool-fields { display: grid; gap: .9rem; }
+.field { display: grid; gap: .3rem; justify-items: start; min-width: 0; }
+.field.wide, .field.wide input { width: 100%; }
+.field.check { display: block; }
+.field-help { display: block; color: var(--muted); }
+.field-error { display: block; color: var(--accent); font-weight: 600; }
+fieldset { border: 1px solid var(--border); border-radius: 8px; padding: .6rem .9rem .8rem; margin: 0; min-width: 0; }
+legend { color: var(--muted); padding: 0 .35rem; }
+fieldset.group { display: grid; gap: .9rem; }
+.choices { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; }
+.choices > legend, .choices > small { flex-basis: 100%; }
+.choice { white-space: nowrap; }
+.actions { margin-top: 1rem; }
+#tool-preview-panel { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: .5rem; }
+.command { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: .75rem; font: .85rem/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 .75rem; }
+
 @media (max-width: 48rem) { .shell { grid-template-columns: 1fr; } .sidenav { border-right: 0; border-bottom: 1px solid var(--border); } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
