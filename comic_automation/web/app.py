@@ -63,6 +63,7 @@ _STATUS_TEXT = {
     405: "Method Not Allowed", 409: "Conflict", 411: "Length Required", 413: "Payload Too Large",
     415: "Unsupported Media Type", 421: "Misdirected Request", 422: "Unprocessable Entity",
     500: "Internal Server Error",
+    429: "Too Many Requests",
     503: "Service Unavailable",
 }
 
@@ -81,10 +82,43 @@ class Request:
 
 @dataclass
 class Response:
+    """A bounded body or an owned, closeable streaming iterator.
+
+    A streaming handler transfers ownership to WSGI. The adapter closes it
+    even when headers fail or a HEAD response never starts iteration.
+    """
+
     status: int
     body: bytes = b""
     content_type: str = "application/json"
     headers: list[tuple[str, str]] = field(default_factory=list)
+    stream: Any = None
+
+
+class _OwnedStream:
+    """Keep close effective before first next(), unlike a generator finally."""
+
+    def __init__(self, source):
+        self.source = source
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.closed:
+            raise StopIteration
+        try:
+            return next(self.source)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """Release the subscription once on exhaustion, error or WSGI close."""
+        if not self.closed:
+            self.closed = True
+            self.source.close()
 
 
 def json_response(payload: Any, status: int = 200) -> Response:
@@ -157,13 +191,24 @@ class ConsoleApp:
             # The traceback goes to console.log, never to the browser.
             log.exception("Unhandled error in %s %s", environ.get("REQUEST_METHOD"), environ.get("PATH_INFO"))
             response = error_response(500, "INTERNAL", "Internal error; see console.log.")
-        headers = [("Content-Type", response.content_type), ("Content-Length", str(len(response.body))),
-                   *security.SECURITY_HEADERS, *response.headers]
-        if response.content_type == "application/json" or response.status == 303:
+        stream = _OwnedStream(response.stream) if response.stream is not None else None
+        headers = [("Content-Type", response.content_type), *security.SECURITY_HEADERS, *response.headers]
+        if stream is None:
+            headers.append(("Content-Length", str(len(response.body))))
+        if stream is not None or response.content_type == "application/json" or response.status == 303:
             headers.append(("Cache-Control", "no-store"))
-        start_response(f"{response.status} {_STATUS_TEXT.get(response.status, '')}".strip(), headers)
+        try:
+            start_response(f"{response.status} {_STATUS_TEXT.get(response.status, '')}".strip(), headers)
+        except BaseException:
+            if stream is not None:
+                stream.close()
+            raise
         if environ.get("REQUEST_METHOD", "").upper() == "HEAD":
-            return [b""]  # same headers, including Content-Length, no body
+            if stream is not None:
+                stream.close()
+            return [b""]  # same headers; bounded responses retain their length
+        if stream is not None:
+            return stream
         return [response.body]
 
     def handle(self, environ: Mapping[str, Any]) -> Response:

@@ -100,9 +100,10 @@ class Subscription:
         except StreamClosed:
             self.close()
             if not self.error_sent and self.reason in {
-                    "LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED"}:
+                    "LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED",
+                    "SESSION_INVALID"}:
                 self.error_sent = True
-                return error_frame(self.reason)
+                return error_frame("SESSION_EXPIRED" if self.reason == "SESSION_INVALID" else self.reason)
             raise StopIteration
         except BaseException:
             self.close()
@@ -166,9 +167,23 @@ class SharedLogReaders:
 
     def subscribe(self, job_id, nonce, *, cursor="0", session_valid):
         """Reserve nonblocking before source work; release even failed opens."""
+        return self._subscribe(job_id, nonce, cursor=cursor, session_valid=session_valid, current=False)
+
+    def subscribe_current(self, job_id, *, cursor="0", session_valid):
+        """Bind the HTTP subscription's nonce after reserving capacity.
+
+        Looking up a nonce in the adapter first would make a ninth stream do
+        ledger I/O before its capacity refusal. The pinned row supplies it here.
+        """
+        return self._subscribe(job_id, None, cursor=cursor, session_valid=session_valid, current=True)
+
+    def _subscribe(self, job_id, nonce, *, cursor, session_valid, current):
         if not callable(session_valid) or not self._authorized(session_valid):
             raise StreamRefused("SESSION_INVALID")
-        JobObservations._validate(job_id, nonce)
+        if current:
+            logs.validate_job_id(job_id)
+        else:
+            JobObservations._validate(job_id, nonce)
         logs.decode_cursor(cursor)
         token = object()
         with self.condition:
@@ -179,6 +194,9 @@ class SharedLogReaders:
             self.reservations.add(token)
         try:
             row = self.store.get(job_id)
+            if current:
+                nonce = row["nonce"]
+                JobObservations._validate(job_id, nonce)
             if row["nonce"] != nonce:
                 raise StreamRefused("OBSERVATION_NONCE_MISMATCH")
             snapshot = self.observations.snapshot(job_id, nonce)

@@ -236,3 +236,14 @@ commit; checkpoint/push/progress before40min of each bounded relay run.
 No M3d implementation or live launch is authorized by this plan's existence;
 D1 is authorized by Claude's agreement and hive3784 within standing project
 scope; each code candidate still requires independent review and green CI.
+
+## D3b transport decision (2026-12-05, proposed implementation)
+
+The HTTP transport is documented in `web_console_job_log_http.md`. Its named
+browser-session lifetime is eight hours, absolute from creation and checked
+against monotonic time, including while a stream is idle or has buffered
+frames. Expiry ends browser access with SESSION_EXPIRED and never changes jobs
+or signals runners. Sign-in recovery uses the existing launcher/bootstrap.
+Claude agreed the direction in hive #7305; deployment and the operator-visible
+policy remain subject to the PR's review, tests and normal rollout gates.
+This section does not claim D4 browser or restart acceptance has passed.

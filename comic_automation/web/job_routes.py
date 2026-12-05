@@ -33,6 +33,11 @@ def dispatch(app, req):
     if req.path != "/api/jobs" and not req.path.startswith("/api/jobs/"):
         return None
     parts = req.path.split("/")
+    if len(parts) == 5 and parts[4] == "stream":
+        from .stream_routes import stream_response
+        return stream_response(app, req, parts[3])
+    if len(parts) == 5 and parts[4] == "log":
+        return _log(app, req, parts[3])
     if len(parts) == 5 and parts[4] in _ACTIONS:
         return _action(app, req, parts[3], parts[4])
     if req.path != "/api/jobs" and (len(parts) != 4 or not parts[3]):
@@ -93,3 +98,27 @@ def _action(app, req, job_id, action):
     except (StateDirRefused, OSError, sqlite3.Error):
         log.exception('Job action unavailable')
     return error_response(503, 'JOB_ACTION_UNAVAILABLE', 'Job action is unavailable. Refresh before trying again.')
+
+
+def _log(app, req, job_id):
+    """Serve one read-only polling page through the existing JSON gates."""
+    from .app import error_response, json_response
+    if req.method not in ("GET", "HEAD"):
+        return error_response(405, "METHOD_NOT_ALLOWED", "Log pages require GET.")
+    try:
+        query = _query(req.query, {"cursor", "limit"})
+        service = getattr(app, "jobs", None)
+        if service is None:
+            raise JobRefused("JOB_SERVICE_UNAVAILABLE")
+        return json_response(service.read_log(job_id, cursor=str(query.get("cursor", 0)),
+                                              limit=query.get("limit", 1000)))
+    except JobRefused as exc:
+        code = str(exc)
+        if code == "JOB_NOT_FOUND":
+            return error_response(404, code, "No such job.")
+        if code in {"INVALID_JOB_ID", "INVALID_JOB_QUERY", "INVALID_LOG_CURSOR", "INVALID_LOG_PAGE"}:
+            return error_response(400, code, "Invalid log page or cursor.")
+        log.warning("Log page unavailable: %s", exc)
+    except (StateDirRefused, OSError, sqlite3.Error):
+        log.exception("Log page unavailable")
+    return error_response(503, "LOG_UNAVAILABLE", "Log evidence is unavailable. Try refreshing.")

@@ -124,5 +124,27 @@ def encode_page(page: dict, observation: dict, row: dict) -> EncodedPage:
 
 def error_frame(reason: str) -> bytes:
     """Use only fixed public errors; exceptions and private paths stay private."""
-    allowed = {"LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED"}
+    allowed = {"LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED", "SESSION_EXPIRED"}
     return _frame("error", {"code": reason if reason in allowed else "STREAM_CLOSED"})
+
+
+def polling_page(page: dict, observation: dict, row: dict) -> dict:
+    """Reuse the canonical wire projection for a bounded read-only JSON page.
+
+    Decode only our own validated frames. This keeps polling and SSE on one
+    DTO whitelist instead of allowing a second raw-ledger projection to drift.
+    """
+    packet = encode_page(page, observation, row)
+    result = {"cursor": packet.cursor, "next_cursor": packet.next_cursor, "records": []}
+    for frame in packet.frames:
+        event = frame.split(b"\n", 1)[0][len(b"event: "):]
+        data = json.loads(frame.split(b"\ndata: ", 1)[1])
+        if event in (b"log", b"gap"):
+            result["records"].append(data)
+        elif event == b"log_status":
+            result.update(data)
+        else:
+            result[event.decode("ascii")] = data
+    if len(json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")) > MAX_PACKET_BYTES:
+        raise StreamRefused("INVALID_STREAM_DATA")
+    return result
