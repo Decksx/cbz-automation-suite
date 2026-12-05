@@ -19,8 +19,14 @@ Four independent mutants were killed: wire byte bound, metadata cursor guard,
 truncation rejection and reader cancellation. Source restored; no browser/DOM
 acceptance or deployment is claimed by these checks.
 
-Next: authenticated fetch helper using X-Session-Key and Last-Event-ID headers,
-bounded textContent log rendering, job-selection abort ownership, cursor and
+The authenticated fetch helper now sends X-Session-Key and an exact decimal
+Last-Event-ID header, propagates AbortSignal for JSON and SSE, exposes JSON
+expiry/refusal errors, and rejects/cancels successful non-SSE bodies. Three
+Node fetch cases pass alongside the six decoder cases. Scratch-only mutants
+dropping the stream key or AbortSignal, or rounding the cursor through Number,
+each fail the fetch witness. No repository source was mutated by these probes.
+
+Next: bounded textContent log rendering, job-selection abort ownership, cursor and
 state/progress dedup storage, polling fallback and installed Edge acceptance.
 The D3b transport and M4c run routes retain their separate merge/rollout gates.
 
