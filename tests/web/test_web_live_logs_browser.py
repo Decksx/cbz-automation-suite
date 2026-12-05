@@ -249,3 +249,76 @@ def test_failed_render_does_not_commit_unseen_source_bytes(jobs_console, browser
         assert page.evaluate("JSON.parse(sessionStorage.getItem('cbz-console-log-tail')).cursor") == "1"
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("initial_empty", [False, True])
+def test_polling_drains_backlog_but_waits_when_no_record_advances(jobs_console, browser, initial_empty):
+    session, rows = jobs_console
+    job = rows[-1]
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script("""(() => {
+        const original=window.setTimeout;window.pollWaits=[];
+        window.setTimeout=(fn,ms,...args)=>{
+            if(ms===1500)window.pollWaits.push(ms);
+            return original(fn,ms,...args);
+        };
+    })();""")
+    cursors = []
+    empty = [initial_empty]
+
+    def polling(route, _):
+        start = int(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
+        cursors.append(start)
+        end = start if empty[0] else start+1
+        empty[0] = False
+        return route.fulfill(json={"cursor":str(start),"next_cursor":str(end),"proven_offset":"3",
+            "records":[] if end==start else [{"type":"line","from":str(start),"to":str(end),"text":"line\n"}],
+            "state":dict(job,state_version="2"),"progress":{"generation":"2","cursor":"0","progress":None},
+            "eof":end==3,"log_status":"complete" if end==3 else "live"})
+
+    install(page,[job],lambda r,j:r.fulfill(status=503,json={"error":"STREAM_LIMIT"}),polling=polling)
+    try:
+        page.goto(_login_url(session))
+        page.locator("#job-rows button").click()
+        sync_api.expect(page.get_by_text("Log complete.",exact=True)).to_be_visible()
+        assert cursors == ([0,0,1,2] if initial_empty else [0,1,2])
+        assert page.evaluate("window.pollWaits") == ([1500] if initial_empty else [])
+        assert page.locator(".log-tail").text_content() == "line\n"*3
+    finally:
+        context.close()
+
+
+def test_completed_backlog_switches_from_open_stream_to_page_reads(jobs_console, browser):
+    session, rows = jobs_console
+    job = rows[-1]
+    context = browser.new_context()
+    page = context.new_page()
+    wire = line("line\n",0,1)+frame("log_status",{"eof":False,"log_status":"complete","proven_offset":"2"})
+    # The stream stays open, as the real shared reader does. Bulk catch-up
+    # must actively cancel it rather than wait for EOF or another live poll.
+    page.add_init_script("""(() => {
+        const original=window.fetch;
+        window.fetch=(path,options)=>String(path).endsWith('/stream') ? Promise.resolve(new Response(
+            new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(%s));},cancel(){window.backlogCancelled=true;}}),
+            {headers:{'Content-Type':'text/event-stream'}})) : original(path,options);
+    })();""" % json.dumps(wire))
+    cursors = []
+
+    def polling(route, _):
+        cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
+        return route.fulfill(json={"cursor":"1","next_cursor":"2","proven_offset":"2",
+            "records":[{"type":"line","from":"1","to":"2","text":"line\n"}],
+            "state":dict(job,state_version="2"),"progress":{"generation":"2","cursor":"2","progress":None},
+            "eof":True,"log_status":"complete"})
+
+    install(page,[job],lambda r,j:r.abort(),polling=polling)
+    try:
+        page.goto(_login_url(session))
+        page.locator("#job-rows button").click()
+        sync_api.expect(page.get_by_text("Log complete.",exact=True)).to_be_visible()
+        assert cursors == ["1"]
+        assert page.evaluate("window.backlogCancelled === true")
+        assert page.locator(".log-tail").text_content() == "line\nline\n"
+    finally:
+        context.close()
