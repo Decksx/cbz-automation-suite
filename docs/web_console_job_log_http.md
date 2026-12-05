@@ -48,6 +48,8 @@ There are at most 16 HTTP request workers, leaving eight workers beyond the
 eight possible streams for JSON/login. Excess connections receive a best-effort
 503 or a closed connection (Windows can reset unread requests). No extra worker
 is created for them. Socket reads/writes retain the existing 30-second timeout.
+An unproved request-thread start retains its slot until its worker finalizer
+or process exit; startup errors cannot prematurely recycle a live reservation.
 Idle disconnects are detected on the next write, normally the 15-second
 heartbeat. Request writers never hold admission, SQLite or source handles.
 
@@ -60,7 +62,8 @@ It never kills a tool, cancels source I/O or releases unproved ownership.
 `security.SESSION_TTL_SECONDS` names an eight-hour **absolute** lifetime from
 creation, measured with monotonic time. Requests do not renew it. Both new JSON
 requests and already-open streams enforce it; buffered stream frames are
-discarded at expiry. Expired authentication returns 401 `SESSION_EXPIRED` with
+discarded at expiry. An already-open stream emits one final ID-free error frame
+with code `SESSION_EXPIRED`, then closes. Expired authentication returns 401 `SESSION_EXPIRED` with
 the instruction to relaunch the console and use normal bootstrap sign-in.
 Expiry changes browser access only: job state, events, stop intent and producers
 remain untouched. A fresh server cannot validate an earlier server's session.
@@ -68,3 +71,7 @@ remain untouched. A fresh server cannot validate an earlier server's session.
 This closes the M3d contract's previously unwired session-expiry boundary.
 Claude agreed the eight-hour direction in hive #7305; it is an operator-visible
 policy proposed with this PR, not a live deployment or an operator restart.
+
+Expired credentials remain in memory for this server run so an old tab receives
+the specific expiry response and redaction still covers every issued secret.
+They are created only by launcher/bootstrap sign-in and disappear on restart.
