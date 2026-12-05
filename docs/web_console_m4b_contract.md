@@ -15,25 +15,37 @@ boundary review; stop for writing runs stays off until the §5.5 interrupt gate.
 `argv.resolve_params` and before any seal is built. For every parameter of
 `type: path` whose value is not `None`:
 
-1. The value must be a string, absolute, with no NUL or control character, and
-   not a UNC device path (`\\?\`, `\\.\`). Relative paths are refused, never
-   joined to a cwd.
-2. It is normalised with `os.path.abspath` (no `..` survives), then resolved with
-   `os.path.realpath(strict=False)`. If the resolved path differs from the
-   normalised one by anything other than case, the value is refused
-   (`PATH_REPARSE_REFUSED`). A junction or symlink can't move a parameter out of
-   its root, even when the target would also be allowed.
-3. The parameter's `role` names one list in `config.paths`. The path must equal
-   or sit under one of those roots, compared with `os.path.normcase` and
-   `os.path.commonpath`. Roots are themselves resolved once at config load and
-   refused if they are reparse points. An empty role list refuses every value
-   of that role (`PATH_ROLE_EMPTY`).
-4. `must_exist` and `kind` (`dir`/`file`) from the schema are checked last, with
-   one `os.stat`.
+1. **Windows-absolute only.** The value must be a string with no NUL or control
+   character, and either drive-qualified (`X:\...`) or a UNC path
+   (`\\server\share\...`). Refused: relative paths (never joined to a cwd),
+   root-relative `\folder`, drive-relative `X:folder`, device and namespace
+   paths (`\\?\`, `\\.\`), and any `:` after the drive letter, which would name
+   an alternate data stream.
+2. It is normalised with `os.path.abspath`, so no `..` survives. Components
+   ending in a dot or space are refused, because Windows strips them and the
+   spelling would then alias another name.
+3. **Component walk, current attributes.** Walking from the drive or share root
+   down to the value, every component that exists is checked with `os.lstat`.
+   - A component with `FILE_ATTRIBUTE_REPARSE_POINT` (junction, symlink, any
+     reparse tag) refuses the value (`PATH_REPARSE_REFUSED`). This holds even
+     when its target resolves to the same spelling or to another allowed root.
+   - A component that can't be stat'ed for a reason other than "does not
+     exist" refuses as `PATH_INDETERMINATE`.
+   - Each existing component's spelling must match its directory entry in the
+     parent's listing, case-insensitively. That refuses 8.3 short-name aliases
+     (`PROGRA~1`) and any other second spelling of the same folder.
 
-Refusal codes: `PATH_NOT_ABSOLUTE`, `PATH_INVALID`, `PATH_REPARSE_REFUSED`,
-`PATH_OUTSIDE_ROOTS:<role>`, `PATH_ROLE_EMPTY:<role>`, `PATH_MISSING`,
-`PATH_KIND:<kind>`. The returned mapping holds the normalised strings, and those
+   The configured roots are walked the same way when the config loads, and
+   again for every check.
+4. The parameter's `role` names one list in `config.paths`. The path must equal
+   or sit under one of those roots, compared with `os.path.normcase` and
+   `os.path.commonpath`. An empty role list refuses every value of that role
+   (`PATH_ROLE_EMPTY`).
+5. `must_exist` and `kind` (`dir`/`file`) from the schema are checked last.
+
+Refusal codes: `PATH_NOT_ABSOLUTE`, `PATH_INVALID`, `PATH_ALIAS`,
+`PATH_REPARSE_REFUSED`, `PATH_INDETERMINATE`, `PATH_OUTSIDE_ROOTS:<role>`,
+`PATH_ROLE_EMPTY:<role>`, `PATH_MISSING`, `PATH_KIND:<kind>`. The returned mapping holds the normalised strings, and those
 are what `build_argv` emits and what the seal records. Accepted limitation: the
 check is a point-in-time stat, so a folder replaced by a junction between check
 and tool start is not detected. This is the same check-to-use window the runner
@@ -62,6 +74,36 @@ one config:
   reproduces the sealed arguments exactly. Any mismatch refuses with
   `ARGV_ROUND_TRIP_FAILED`. This is also the argparse-parity check §14 asks M4
   for.
+
+  The round trip proves the arguments are a *canonical* build, not that they
+  keep the admitted *intent*: removing `--dry-run` still round-trips, as a
+  valid writing run. So the registry then derives `kind`, `readonly`,
+  `dry_run` and `effects` from the schema and the round-tripped parameters,
+  and requires each to equal the command's admitted field. A command admitted
+  as a dry run whose arguments now describe a writing run refuses with
+  `INTENT_CHANGED`.
+
+  These checks are separate layers with separate tests:
+  - argv shape (round trip);
+  - intent binding (admitted fields);
+  - integrity: the store's command digest and `LaunchSpec.validate` against
+    the seal, both unchanged.
+
+**Import order at launch.** `importlib.util.find_spec("scripts.cbz_workflows")`
+does not execute the entry module, but it does import the parent package
+(`scripts/__init__.py`). That package import is part of the documented
+check-to-import window. The registry:
+
+1. recomputes the entry file's SHA256;
+2. refuses `LAUNCH_INPUT_CHANGED:source` if it differs from the sealed `source`
+   hash;
+3. only then imports the parser.
+
+M4b requires the parser's module to *be* the entry module (`tool.parser` must
+start with `tool.module + ":"`), so the sealed source file covers the parser
+code. Any other parser location refuses `PARSER_NOT_SEALED`. A test with a
+changed-source fixture proves the refusal happens before any code from the
+changed file runs, by having that file record its own import.
 
 Neither callable imports a module named by command JSON; the tool's module and
 parser come only from the schema registry loaded at construction. The launch
@@ -115,13 +157,27 @@ database     = ['G:\ComicAutomation\database']
 ## 4. Tests (deterministic, no real tool launch)
 
 - Path policy: each refusal code; a junction under an allowed root pointing to
-  another allowed root is still refused; case-only differences pass; `..`
-  segments are normalised before the root check; an empty role refuses.
+  another allowed root, or back to the same spelling, is still refused; a
+  junction as a configured root refuses; an 8.3 short-name spelling and a
+  trailing dot or space refuse as aliases; `\folder`, `X:folder` and `file:ads`
+  refuse; case-only differences pass; `..` segments are normalised before the
+  root check; an empty role refuses; an unreadable component is indeterminate.
 - Verifier and registry: a `maintenance` admission's seal is reproduced exactly
-  by the registry at launch and passes `validate()`; sealed arguments edited to
-  add a flag, drop `--dry-run`, or point a path outside its roots each fail the
-  round trip; an unknown tool, a missing interpreter, and a tampered schema file
-  each refuse; the environment contains only allowlisted keys even
+  by the registry at launch and passes `validate()`. Each layer gets its own
+  witness:
+  - **shape:** an argument the parser rejects, or one `build_argv` would order
+    differently, fails the round trip;
+  - **intent:** dropping `--dry-run` from a command admitted as a dry run passes
+    the round trip but refuses `INTENT_CHANGED`, and so does flipping
+    `readonly` or `effects`;
+  - **paths:** a path edited outside its roots refuses in the re-run path
+    policy;
+  - **integrity:** an edited command file fails the store digest, and an
+    edited seal fails `validate()`.
+
+  Also: an unknown tool, a missing interpreter, a tampered schema file, a
+  changed entry source (refused before import) and a parser outside the entry
+  module each refuse; the environment contains only allowlisted keys even
   with `PYTHONPATH`/`CBZ_*` set; argv equals M4a's `build_argv` output plus the
   `-X utf8` prefix; JSON naming a module or parser path cannot change what runs.
 - Each guard is mutation-proven (bypassed, and the named tests fail).
