@@ -63,14 +63,15 @@ def _record(page, path, replies=None):
 
 
 def _previews(page):
-    """Pass previews through to the real server, keeping each response body."""
+    """Keep each real preview response body. Observed, not routed: route.fetch()
+    resolves the <label>.localhost host outside the browser, which CI's runner
+    can't (getaddrinfo ENOTFOUND, #226's first CI run)."""
     seen = []
 
-    def handle(route):
-        response = route.fetch()
-        seen.append(response.json())
-        route.fulfill(response=response)
-    page.route("**/api/tools/maintenance/preview", handle)
+    def handle(response):
+        if response.url.endswith("/api/tools/maintenance/preview"):
+            seen.append(response.json())
+    page.on("response", handle)
     return seen
 
 
