@@ -63,6 +63,7 @@ _STATUS_TEXT = {
     405: "Method Not Allowed", 409: "Conflict", 411: "Length Required", 413: "Payload Too Large",
     415: "Unsupported Media Type", 421: "Misdirected Request", 422: "Unprocessable Entity",
     500: "Internal Server Error",
+    429: "Too Many Requests",
     503: "Service Unavailable",
 }
 
