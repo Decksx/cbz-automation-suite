@@ -4,7 +4,7 @@
 import { api, ApiError, openLogStream } from "./api.js";
 import { h } from "./h.js";
 import { readEventStream } from "./stream.js";
-import { LogModel } from "./log_model.js";
+import { LogModel, offset } from "./log_model.js";
 
 const CACHE = "cbz-console-log-tail"; // One bounded slot, not one per historical job.
 
@@ -32,6 +32,8 @@ export function startLogView(container, job, onState) {
   let complete = false;
   let dirty = true;
   let renderedState = -1n, renderedProgress = -1n;
+  let streaming = true;
+  let pollingMessage = "Live stream unavailable; checking log pages…";
   const status = h("p", {class:"hint", role:"status"}, "Connecting to log…");
   const progress = h("p", {class:"hint", role:"status"});
   const trimmed = h("p", {class:"hint", hidden:!model.trimmed}, "Showing the bounded tail; earlier text is omitted here.");
@@ -66,8 +68,17 @@ export function startLogView(container, job, onState) {
     } else if (event === "log_status") {
       complete = data.eof === true && data.log_status === "complete";
       status.textContent = complete ? "Log complete." : ({live:"Following output…", unobserved:"No log has been written yet.",
+        complete:"Loading saved log pages…",
         unknown_tail:"The log tail is uncertain; this job may need rechecking.", unavailable:"Log evidence is unavailable."}[data.log_status]
         || "Waiting for log evidence…");
+      if (streaming && !complete && data.log_status === "complete"
+          && offset(model.cursor) < offset(data.proven_offset)) {
+        // The producer has finished. Bulk catch-up should not wait through the
+        // shared reader's live-observation cadence for every remaining page.
+        flush();
+        pollingMessage = "Loading saved log pages…";
+        throw new ApiError(0, "LOG_BACKLOG", pollingMessage);
+      }
     } else if (event === "error") {
       throw new ApiError(data.code === "SESSION_EXPIRED" ? 401 : 503, data.code, "Log stream ended.");
     }
@@ -96,10 +107,12 @@ export function startLogView(container, job, onState) {
       if (error.status === 404 || error.status === 400) { status.textContent = error.message; return; }
     }
     // Restore the last displayed checkpoint before a replay through polling.
+    streaming = false;
     restoreDisplayed();
     while (!signal.aborted) {
       try {
-        status.textContent = "Live stream unavailable; checking log pages…";
+        status.textContent = pollingMessage;
+        const before = committed.cursor;
         const page = await api("GET", `/api/jobs/${encodeURIComponent(job.job_id)}/log?cursor=${committed.cursor}`, undefined, {signal});
         if (signal.aborted) return;
         for (const record of page.records) frame({event:record.type === "gap" ? "gap" : "log", data:record});
@@ -108,6 +121,10 @@ export function startLogView(container, job, onState) {
         frame({event:"log_status", data:page});
         flush();
         if (complete) return;
+        // Drain an existing backlog without inserting the idle polling delay
+        // between pages. A live partial line may prove bytes without yielding
+        // a record, so require actual cursor progress to avoid a busy loop.
+        if (committed.cursor !== before && offset(committed.cursor) < offset(page.proven_offset)) continue;
       } catch (error) {
         if (signal.aborted) return;
         restoreDisplayed();
