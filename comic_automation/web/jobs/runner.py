@@ -4,7 +4,7 @@ One dedicated host, one native birth, no unrelated process launches. All
 post-birth ledger/receipt I/O runs in at most one worker, outside the polling
 loop. An unsettled worker or log thread retains this object, claim and native
 handles. There is deliberately no destructor/context-manager kill shortcut.
-M3d owns detached spawning; M4's production registry remains unavailable.
+M3d owns detached spawning; main() uses M4c's production LaunchRegistry.
 """
 from __future__ import annotations
 
@@ -311,8 +311,8 @@ def admission_identity(environ=None) -> tuple[int, int]:
 def main(argv=None):
     """Accept only job ID/nonce; inspect the existing pinned home, never init it.
 
-    No production registry exists yet: an otherwise valid claim refuses before
-    native birth. M4 supplies that adapter in code, never via argv/import path.
+    The production registry is M4c's LaunchRegistry, built here in code from the
+    inspected home's console.toml, never selected via argv or an import path.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job_id")
@@ -320,7 +320,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     path = state_dir.state_dir_from_env()
     state = state_dir.inspect_state_dir(path, expected_identity=admission_identity())
-    runner = Runner.start(JobStore(state), args.job_id, args.nonce)
+    # M4c: the production registry is built in code from the same console.toml the
+    # server read. A launch-affecting change since admission (interpreter,
+    # environment, entry source, schema, a now-disallowed path) makes
+    # reconstruction differ from the seal, so the claim refuses; nothing relaunches.
+    from ..launch_registry import LaunchRegistry
+    registry = LaunchRegistry(state.config.paths, state.config.python_executable)
+    runner = Runner.start(JobStore(state), args.job_id, args.nonce, registry=registry.reconstruct)
     row = runner.run()
     return 0 if row and row["state"] == "succeeded" else 2
 
