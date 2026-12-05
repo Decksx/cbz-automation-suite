@@ -27,7 +27,11 @@ not persisted in the tab cache; a reload paints them from fresh server frames.
 The per-server browser origin/authentication rules remain unchanged.
 
 An unavailable or interrupted stream falls back to read-only JSON log pages
-at a 1.5s cadence. A complete EOF ends observation. A 401/SESSION_EXPIRED asks
+at a 1.5s idle cadence. Advancing pages drain an existing backlog immediately;
+no-progress pages still wait. A completed source with unread saved bytes also
+switches from the live stream to paged catch-up, preserving its displayed
+checkpoint rather than waiting through the shared reader's live cadence.
+A complete EOF ends observation. A 401/SESSION_EXPIRED asks
 the operator to relaunch and affects no job. A missing job or invalid cursor
 ends this observation; other evidence failures remain visible while retrying.
 
@@ -40,7 +44,12 @@ process-kill or force-release control is exposed.
 
 Validation includes installed-browser fixtures for selection races, replay,
 metadata ordering, partial-frame fallback, failed-render commitment, fenced
-actions and 50 MiB of stream traffic with bounded DOM/cache. This is not the
-server-down/real-tool 50 MiB restart acceptance from design section 14. That
-acceptance, manual accessibility checks and actual detached-runner acceptance
-remain explicit gates. No live deployment or Job Object escape is implied.
+actions and 50 MiB of stream traffic with bounded DOM/cache. The restart fixture
+also stops its disposable HTTP server before an already-contained fixture tool
+writes 50 MiB, verifies its durable receipt/index coverage, then relaunches HTTP
+and reads to the exact end in the browser. The producer waits for durable index
+acknowledgements so this tests server independence rather than overflow policy;
+no production runner budget is changed. It does not run real maintenance or
+prove detached-runner admission. Manual accessibility and actual desktop launch
+acceptance remain explicit rollout gates. No live deployment or Job Object
+escape is implied.
