@@ -61,3 +61,31 @@ polling generation change and removing JSON worker reserve. Source bytes were
 restored after each probe; evidence is in the owner's scratch area. These are
 in addition to the earlier three response-adapter mutants. Broad checks, CI,
 independent exact-head review and pinned merge are still pending at this entry.
+
+## Independent review fixes (2026-12-05 05:46 UTC)
+
+Claude's review of d8803e2 found that the polling lifecycle fence lacked a
+witness and the route repeated a manager-owned session predicate. New tests
+now exercise a supported pre-tool stop during a source read and an injected
+nonce replacement after the final observation identity check. Each independently
+requires LOG_VIEW_CHANGED. The redundant open-time predicate is removed with
+its ownership explained at the call site.
+
+Expiry now sends one final ID-free SESSION_EXPIRED error frame, then closes;
+real HTTP and buffered-delivery tests cover it. Unproved HTTP worker birth
+retains its capacity reservation until a worker finalizer or process exit.
+Expired-session memory retention is documented as a per-launcher-bootstrap,
+per-server-run choice for specific expiry diagnostics and complete redaction.
+
+The expanded 14 integration mutants all fail their named witnesses, including
+separate lifecycle/nonce fences, worker-birth reservation and expiry framing.
+Sources are restored after every probe. Normal focused/broad validation is
+required for the resulting head; earlier source approvals do not transfer.
+
+Validation correction: a scratch broad-test wrapper initially lacked the
+multiprocessing main guard, allowing spawned children to re-enter and overwrite
+its logs. Those runs were stopped, no owned survivors remained, and their logs
+were archived as invalid. No broad result is claimed from them. The scratch
+launcher is now guarded and was checked with an __mp_main__ import that leaves
+cwd and output files unchanged. Normal python -m pytest results above remain
+valid; the application code and production were unaffected by the wrapper error.
