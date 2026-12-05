@@ -58,8 +58,10 @@ _STATIC_TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 
+# Every status a route can return needs its reason phrase: a bare "202" is an
+# invalid WSGI status line (wsgiref asserts), so an admitted /runs job would 500.
 _STATUS_TEXT = {
-    200: "OK", 303: "See Other", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+    200: "OK", 202: "Accepted", 303: "See Other", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed", 409: "Conflict", 411: "Length Required", 413: "Payload Too Large",
     415: "Unsupported Media Type", 421: "Misdirected Request", 422: "Unprocessable Entity",
     500: "Internal Server Error",
