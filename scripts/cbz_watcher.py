@@ -151,7 +151,7 @@ PROCESSING_ROOT: Path | None = Path(os.environ.get("CBZ_PROCESSING_ROOT", r"C:\T
 # Archives held for a decision (a refused name, a collision with a different
 # library book, an interrupted AI rewrite). Kept until someone acts on them.
 REVIEW_ROOT = Path(os.environ.get("CBZ_REVIEW_ROOT", r"C:\Temp\cbz_held\review"))
-CAMELIA_ROOT = Path(os.environ.get("CBZ_CAMELIA_ROOT", r"C:\git\camelia"))
+CAMELIA_ROOT = Path(os.environ.get("CBZ_CAMELIA_ROOT", REPO_ROOT / "_related" / "autodecen"))
 CAMELIA_PYTHON = Path(os.environ.get(
     "CBZ_CAMELIA_PYTHON",
     r"C:\ProgramData\miniconda3\envs\camelia_env\python.exe",
@@ -984,7 +984,7 @@ def run_ai_decensor(cbz_path: Path, destination_dir: str | Path) -> Path | None:
     if not CAMELIA_PYTHON.is_file():
         raise AiDecensorError(f"Camelia Python was not found: {CAMELIA_PYTHON}")
     if not cli_path.is_file():
-        raise AiDecensorError(f"Camelia CLI was not found: {cli_path}")
+        raise AiDecensorError(f"Camelia CLI was not found: {cli_path}. Set CBZ_CAMELIA_ROOT or --camelia-root to the Camelia checkout.")
 
     stage_sequence = " -> ".join(AI_DECENSOR_MODELS)
     log.info(f"    AI decensor stages for {cbz_path.name}: {stage_sequence}")
