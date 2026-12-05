@@ -38,8 +38,10 @@ from .app import ConsoleApp
 from .config import LOOPBACK_HOST, REPO_ROOT
 from .jobs.store import JobRefused
 from .jobs.supervisor import Supervisor
+from .launch_registry import LaunchRegistry, exit_code_outcome, watcher_unknown
 from .security import SecretStore
 from .state_dir import StateDir, StateDirRefused, init_state_dir, open_state_dir, state_dir_from_env
+from .tool_schema import SchemaError
 
 log = logging.getLogger("comic_automation.web")
 # Bounds what one stalled client can hold (Ã‚Â§3: wsgiref is not hardened, so the
@@ -177,8 +179,17 @@ def build_server(state: StateDir, port: int | None = None) -> tuple[_Server, Con
     server.set_app(app)
     app.port = server.server_address[1]
     try:
-        server.supervisor = Supervisor(state)
+        # M4c: the only production admission verifier and the trusted recovery
+        # outcome mapper. The watcher is reported unknown until M6 has a probe,
+        # so the store's §5.4 matrix admits read-only (dry-run) tasks only.
+        try:
+            registry = LaunchRegistry(state.config.paths, state.config.python_executable)
+        except SchemaError as exc:
+            raise StateDirRefused(f"Tool schemas are invalid: {exc}") from None
+        server.supervisor = Supervisor(state, verifier=registry.verify_admission,
+                                       watcher_observation=watcher_unknown, outcome_mapper=exit_code_outcome)
         app.jobs = server.supervisor
+        app.tools = registry
         # A session file is a readiness capability. Never publish it before
         # recovery, or allow startup failure to leave a bound listener behind.
         server.supervisor.start()
