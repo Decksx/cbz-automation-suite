@@ -26,6 +26,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
@@ -44,6 +45,7 @@ log = logging.getLogger("comic_automation.web")
 # Bounds what one stalled client can hold (Ã‚Â§3: wsgiref is not hardened, so the
 # loopback bind, the body cap and this timeout do that job).
 REQUEST_TIMEOUT_SECONDS = 30
+MAX_REQUEST_THREADS = 16  # Eight streams leave eight request workers for JSON/login.
 EXIT_REFUSED = 2
 
 
@@ -56,6 +58,41 @@ class _Server(ThreadingMixIn, WSGIServer):
     # traffic still reaches the more specific 127.0.0.1 bind.
     allow_reuse_address = False
     supervisor = None
+
+    def __init__(self, *args, **kwargs):
+        self._request_slots = threading.BoundedSemaphore(MAX_REQUEST_THREADS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        """Bound request writers independently of the eight shared-reader slots."""
+        if not self._request_slots.acquire(blocking=False):
+            # Best-effort 503 without another thread or an unbounded wait.
+            # Windows may reset a socket closed with unread request bytes;
+            # callers must also treat a connection refusal as retryable load.
+            body = b'{"error":"REQUEST_LIMIT","message":"Console is busy. Retry shortly.","details":{}}'
+            headers = ["HTTP/1.0 503 Service Unavailable", "Content-Type: application/json",
+                       f"Content-Length: {len(body)}", "Cache-Control: no-store", "Connection: close",
+                       *(f"{key}: {value}" for key, value in security.SECURITY_HEADERS)]
+            try:
+                request.settimeout(.1)
+                request.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii") + body)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        """Release the worker slot even on a disconnect or request timeout."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
     def server_close(self):
         """Stop console work before releasing its caller's state-home guard.
