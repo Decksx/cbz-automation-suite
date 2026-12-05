@@ -40,3 +40,25 @@ All five HTTP tests pass. A process-local mutant removing only session_valid's
 deadline now fails at the explicit five-second assertion and finishes in
 15.03s including fixture cleanup. No application source changed, no repository
 source mutation was used, and no detached runner was born by this check.
+
+## Job/log page integration
+
+The D4 view now mounts inside the existing job detail and returns the M5
+controller interface `{openJob, refresh, close}`. It aborts old selections,
+renders a bounded tail, persists displayed source checkpoints, deduplicates
+versions/generations and switches to polling when a stream cannot continue.
+Cancel-before-start, uncertain recheck and note acknowledgement use the latest
+displayed nonce/version and never retry actions automatically. Component CSS
+is separate; main.js, index.html and console.css remain Claude's M5 ownership.
+
+Five installed-browser fixtures pass, including 50 MiB stream traffic, stale
+detail completion, cached replay, truncated frames, older polling metadata and
+failed-render cursor commitment. Four pure model cases pass. Seven additional
+guard mutants are detected (tail bounds: 2 failures; progress ordering, render
+commit ordering, fallback metadata watermark, stale facts, selection abort and
+batch commitment: 1 each). Each source was byte-restored before the next run.
+
+Protocol and remaining acceptance gates: web_console_browser_logs.md. The
+fixture traffic does not prove real-tool durability while the server is down.
+Manual accessibility and detached-runner acceptance remain untested. A fresh
+broad result and exact-head review/CI are required before merge.
