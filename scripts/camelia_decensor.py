@@ -30,7 +30,7 @@ from comic_automation.library.exclusions import (  # noqa: E402
 )
 
 
-DEFAULT_CAMELIA_ROOT = Path(os.environ.get("CBZ_CAMELIA_ROOT", r"C:\git\camelia"))
+DEFAULT_CAMELIA_ROOT = Path(os.environ.get("CBZ_CAMELIA_ROOT", REPO_ROOT / "_related" / "autodecen"))
 DEFAULT_CAMELIA_PYTHON = Path(os.environ.get(
     "CBZ_CAMELIA_PYTHON", r"C:\ProgramData\miniconda3\envs\camelia_env\python.exe"
 ))
@@ -104,7 +104,7 @@ def load_camelia_inspector(camelia_root: Path) -> Callable[[str], dict]:
     """Reuse Camelia's ZIP/ComicInfo eligibility decision without its web API."""
     module_path = camelia_root / "library_backlog.py"
     if not module_path.is_file():
-        raise FileNotFoundError(f"Camelia eligibility module was not found: {module_path}")
+        raise FileNotFoundError(f"Camelia eligibility module was not found: {module_path}. Set CBZ_CAMELIA_ROOT or --camelia-root to the Camelia checkout.")
     spec = importlib.util.spec_from_file_location("camelia_library_backlog", module_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Could not load Camelia eligibility module: {module_path}")
@@ -343,7 +343,7 @@ def run_batch(args: argparse.Namespace, inspector: Callable[[str], dict] | None 
 
     cli = camelia_root / "scripts" / "process_cbz.py"
     if not cli.is_file():
-        raise FileNotFoundError(f"Camelia CLI was not found: {cli}")
+        raise FileNotFoundError(f"Camelia CLI was not found: {cli}. Set CBZ_CAMELIA_ROOT or --camelia-root to the Camelia checkout.")
     camelia_python = args.camelia_python.expanduser().resolve()
     if not camelia_python.is_file():
         raise FileNotFoundError(f"Camelia Python was not found: {camelia_python}")
