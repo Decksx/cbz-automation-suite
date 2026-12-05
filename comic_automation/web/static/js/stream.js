@@ -89,7 +89,7 @@ export class SSEDecoder {
   }
 }
 
-export async function readEventStream(body, onFrame, { signal } = {}) {
+export async function readEventStream(body, onFrame, { signal, onBatch = () => {} } = {}) {
   const reader = body.getReader();
   const decoder = new SSEDecoder(onFrame);
   const abort = () => { reader.cancel().catch(() => {}); };
@@ -104,6 +104,9 @@ export async function readEventStream(body, onFrame, { signal } = {}) {
         return;
       }
       decoder.push(value);
+      // DOM work and cursor commitment are bounded to a network batch, rather
+      // than rebuilding the entire retained tail for every individual line.
+      onBatch();
     }
   } finally {
     signal?.removeEventListener("abort", abort);
