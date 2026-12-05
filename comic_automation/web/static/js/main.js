@@ -1,8 +1,9 @@
-// Dashboard shell (M2): who is signed in, server facts, and the effective
-// configuration. Real dashboard cards arrive with M6 and M7.
+// Dashboard shell: who is signed in, the tool runner (M5), job history, server
+// facts and the effective configuration. Real dashboard cards arrive with M6 and M7.
 import { api, loadSession } from "./api.js";
 import { h } from "./h.js";
 import { startJobs } from "./jobs.js";
+import { startTools } from "./tools.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,7 +41,10 @@ async function start() {
     who.classList.add("ok");
     renderServer(session);
     renderConfig((await api("GET", "/api/config")).values);
-    await startJobs();
+    const jobs = await startJobs();
+    // An admitted job opens in the Jobs card. openJob arrives with the D4 job
+    // view (#225); until then the tool card names the job and nothing opens.
+    await startTools({ onJobCreated: (id) => jobs?.openJob?.(id), announce });
     announce("Console ready");
   } catch (err) {
     $("who").textContent = "Not signed in";
