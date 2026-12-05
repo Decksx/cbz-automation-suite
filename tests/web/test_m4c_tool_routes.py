@@ -8,7 +8,7 @@ from comic_automation.web import state_dir as sd
 from comic_automation.web.jobs.store import JobRefused, JobStore
 from comic_automation.web.jobs.supervisor import SpawnUnconfirmed
 from comic_automation.web.launch_registry import LaunchRegistry, exit_code_outcome, watcher_unknown
-from web_support import call, login, make_app, post_headers, private_dir
+from web_support import HOST, PORT, call, login, make_app, post_headers, private_dir
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows launch semantics")
 
@@ -207,6 +207,35 @@ def test_an_unconfirmed_spawn_still_returns_the_admitted_job(web, library):
     reply = call(app, "POST", "/api/tools/maintenance/runs", headers=post_headers(auth, csrf),
                  body={"params": {"root": str(library / "Series")}, "seal_digest": "0" * 64, "confirm_normal_run": False})
     assert reply.status == 202 and reply.json == {"job_id": "01ADMITTED", "spawn": "unconfirmed"}
+
+
+@pytest.mark.parametrize("outcome", [None, SpawnUnconfirmed("01ADMITTED")])
+def test_admitted_runs_return_a_valid_wsgi_status_line(web, library, outcome):
+    # #224 connector P1: web_support.call accepts a bare "202"; the stdlib validator
+    # (what a real WSGI server enforces) does not. Both 202 paths must pass it.
+    import io
+    import json
+    from wsgiref.validate import validator
+    app, auth, csrf = web
+    app.jobs.outcome = outcome
+    params = {"root": str(library / "Series")}
+    pv = call(app, "POST", "/api/tools/maintenance/preview", headers=post_headers(auth, csrf), body={"params": params})
+    body = json.dumps({"params": params, "seal_digest": pv.json["seal_digest"], "confirm_normal_run": False}).encode()
+    environ = {"REQUEST_METHOD": "POST", "SCRIPT_NAME": "", "PATH_INFO": "/api/tools/maintenance/runs", "QUERY_STRING": "",
+               "SERVER_NAME": "127.0.0.1", "SERVER_PORT": str(PORT), "SERVER_PROTOCOL": "HTTP/1.1",
+               "wsgi.input": io.BytesIO(body), "wsgi.errors": io.StringIO(), "wsgi.version": (1, 0),
+               "wsgi.multithread": False, "wsgi.multiprocess": False, "wsgi.run_once": False,
+               "CONTENT_LENGTH": str(len(body)), "wsgi.url_scheme": "http", "HTTP_HOST": HOST}
+    for name, value in post_headers(auth, csrf).items():
+        key = name.upper().replace("-", "_")
+        environ[key if key in ("CONTENT_TYPE", "CONTENT_LENGTH") else "HTTP_" + key] = value
+    seen = {}
+    result = validator(app)(environ, lambda status, headers, exc_info=None: seen.update(status=status) or (lambda b: None))
+    try:
+        b"".join(result)
+    finally:
+        result.close()
+    assert seen["status"] == "202 Accepted"
 
 
 @pytest.mark.parametrize("body", [{"params": {}}, {"params": {}, "seal_digest": "0" * 64},
