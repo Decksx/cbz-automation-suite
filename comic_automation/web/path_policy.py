@@ -29,9 +29,10 @@ _DRIVE = re.compile(r"[A-Za-z]:\\")
 class PathRefused(ValueError):
     """A path parameter was refused; ``code`` is the stable refusal code."""
 
-    def __init__(self, code: str, detail: str = ""):
+    def __init__(self, code: str, detail: str = "", key: str | None = None):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
+        self.key = key  # the schema parameter, set by check_paths so a preview can place the error
 
 
 def _anchor_and_parts(value: str) -> tuple[str, list[str]]:
@@ -146,6 +147,10 @@ def check_paths(tool: Tool, values: Mapping[str, Any], paths: Mapping[str, tuple
         if param.type != "path" or checked.get(param.key) is None:
             continue
         role = param.get("role")
-        checked[param.key] = check_path(checked[param.key], role, tuple(paths.get(role, ())),
-                                        must_exist=bool(param.get("must_exist")), kind=param.get("kind"), **fs)
+        try:
+            checked[param.key] = check_path(checked[param.key], role, tuple(paths.get(role, ())),
+                                            must_exist=bool(param.get("must_exist")), kind=param.get("kind"), **fs)
+        except PathRefused as exc:
+            exc.key = param.key
+            raise
     return checked

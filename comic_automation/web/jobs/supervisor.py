@@ -262,8 +262,12 @@ class Supervisor:
     def _spawn(self, row):
         # The cwd and interpreter are server code context, never command JSON.
         # No PYTHONPATH/user site or inherited browser-selected environment.
-        environment = {key: value for key, value in os.environ.items()
-                       if key.upper() in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")}
+        # The runner rebuilds the tool's environment from its own, so it must
+        # receive exactly the registry's reviewed ENV_COPY keys: a narrower set
+        # would reconstruct a different environment than the one sealed at
+        # admission, and every launch would refuse (M4c review, #224 P1).
+        from ..launch_registry import ENV_COPY
+        environment = {key: value for key, value in os.environ.items() if key.upper() in ENV_COPY}
         environment[STATE_DIR_ENV] = str(self.store.path)
         environment["CBZ_CONSOLE_STATE_IDENTITY"] = ":".join(map(str, self.store.identity))
         return subprocess.Popen([str(Path(sys.executable).resolve()), "-E", "-s", "-m",
