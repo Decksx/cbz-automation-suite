@@ -17,7 +17,8 @@ python -m scripts.camelia_decensor "X:\comix\Sample.cbz" `
 ```
 
 Remove `--dry-run` to process. `CBZ_CAMELIA_ROOT` and `CBZ_CAMELIA_PYTHON`
-override the default Camelia checkout (`C:\git\camelia`) and its Python
+override the default Camelia checkout (`_related/autodecen` under this repository,
+`C:\git\ComicAutomation\_related\autodecen` in the desktop checkout) and its Python
 environment (`C:\ProgramData\miniconda3\envs\camelia_env\python.exe`). The
 Camelia model files and separate Aletheia-Lens installation must be available.
 The Camelia web server does not need to be running.
@@ -74,7 +75,7 @@ Preview (strictly read-only):
 
 ```powershell
 python -m comic_automation.library.camelia_handoff `
-  --camelia-database "C:\git\camelia\camelia-decensor\state\library_backlog.sqlite3" `
+  --camelia-database "C:\git\ComicAutomation\_related\autodecen\camelia-decensor\state\library_backlog.sqlite3" `
   --database "G:\ComicAutomation\TestDatabase\inspection-working.db" `
   --root "X:\comix" --limit 25
 ```

@@ -1,0 +1,107 @@
+"""Tool catalogue, preview and run behind ConsoleApp's common M2 gates (M4c contract §2-§3).
+
+Every route here is reached only after ConsoleApp has checked the Host, the
+session and (for POST) the CSRF token, and refused argv/cmd/command fields.
+Preview admits nothing. A run admits only through the supervisor, whose store
+calls ``LaunchRegistry.verify_admission``. That is where the previewed seal
+digest and the confirmation are checked, inside the call whose seal is persisted.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+
+from .jobs.store import JobRefused
+from .jobs.supervisor import SpawnUnconfirmed
+from .launch_registry import SUPPORTED_TOOLS, ParamRefused
+from .state_dir import StateDirRefused
+
+log = logging.getLogger("comic_automation.web")
+
+_MESSAGES = {
+    "INCOMPATIBLE": "Another job is running, or the watcher's state can't be confirmed yet.",
+    "JOB_UNCERTAIN": "A job's state is uncertain. Recheck it before starting another.",
+    "PREVIEW_STALE": "Something changed since the preview. Preview again before running.",
+    "CONFIRMATION_REQUIRED": "A normal (writing) run must be confirmed.",
+}
+
+
+def _summary(tool) -> dict:
+    return {"id": tool.id, "label": tool.raw.get("label", tool.id), "domain": tool.raw.get("domain"),
+            "kind": tool.kind, "effects": tool.effects, "dry_run_supported": bool(tool.dry_run_param),
+            "launchable": tool.id in SUPPORTED_TOOLS}
+
+
+def _refusal(exc: JobRefused):
+    """Map an admission or preview refusal to its public HTTP response (contract §3)."""
+    from .app import error_response
+    code = str(exc)
+    if isinstance(exc, ParamRefused):
+        return error_response(422, "INVALID_PARAMETERS", "Check the highlighted settings.",
+                              {"errors": [{"key": exc.key, "code": code}]})
+    if code == "UNKNOWN_TOOL":
+        return error_response(404, code, "No such runnable tool.")
+    if code == "INVALID_REQUEST":
+        return error_response(422, code, "The request is not a valid tool request.")
+    if code == "JOB_ACTIVE_OR_WATCHER_UNKNOWN":
+        return error_response(409, "INCOMPATIBLE", _MESSAGES["INCOMPATIBLE"])
+    if code in ("JOB_UNCERTAIN", "PREVIEW_STALE", "CONFIRMATION_REQUIRED"):
+        return error_response(409, code, _MESSAGES[code])
+    log.warning("Tool request unavailable: %s", exc)
+    return error_response(503, "TOOL_UNAVAILABLE", "Tools are unavailable right now. Try refreshing.")
+
+
+def dispatch(app, req):
+    """Return a tool response, or None for a different route family."""
+    from .app import error_response, json_response
+
+    if req.path != "/api/tools" and not req.path.startswith("/api/tools/"):
+        return None
+    registry, jobs = getattr(app, "tools", None), getattr(app, "jobs", None)
+    if registry is None:
+        return error_response(503, "TOOL_UNAVAILABLE", "Tools are unavailable right now. Try refreshing.")
+    parts = req.path.split("/")              # ['', 'api', 'tools', id?, action?]
+    if req.path == "/api/tools":
+        if req.method not in ("GET", "HEAD"):
+            return error_response(405, "METHOD_NOT_ALLOWED", "The tool list is read-only.")
+        return json_response({"tools": [_summary(t) for t in sorted(registry.tools.values(), key=lambda t: t.id)]})
+    tool = registry.tools.get(parts[3]) if len(parts) >= 4 else None
+    if tool is None or len(parts) > 5:
+        return error_response(404, "NOT_FOUND", "No such tool.")
+    if len(parts) == 4:
+        if req.method not in ("GET", "HEAD"):
+            return error_response(405, "METHOD_NOT_ALLOWED", "Tool details are read-only.")
+        defaults = {p.key: p.raw["default"] for p in tool.params if "default" in p.raw}
+        return json_response({"tool": _summary(tool), "schema": dict(tool.raw), "defaults": defaults})
+    action = parts[4]
+    if action not in ("preview", "runs"):
+        return error_response(404, "NOT_FOUND", "No such endpoint.")
+    if req.method != "POST":
+        return error_response(405, "METHOD_NOT_ALLOWED", "This tool action requires POST.")
+    body = req.body
+    try:
+        if req.query or type(body) is not dict:
+            raise JobRefused("INVALID_REQUEST")
+        if action == "preview":
+            if set(body) != {"params"}:
+                raise JobRefused("INVALID_REQUEST")
+            preview = registry.preview({"tool": tool.id, "params": body["params"]})
+            r = preview.request
+            return json_response({"seal_digest": preview.seal_digest, "display": preview.display,
+                                  "dry_run": r.dry_run, "readonly": r.readonly, "effects": list(r.effects),
+                                  "stop": tool.raw.get("stop")})
+        if set(body) != {"params", "seal_digest", "confirm_normal_run"}:
+            raise JobRefused("INVALID_REQUEST")
+        if jobs is None:
+            raise JobRefused("JOB_SERVICE_UNAVAILABLE")
+        row = jobs.submit({"tool": tool.id, "params": body["params"], "expect_seal_digest": body["seal_digest"],
+                           "confirm_normal_run": body["confirm_normal_run"]})
+        return json_response({"job_id": row["job_id"]}, 202)
+    except SpawnUnconfirmed as exc:
+        # Admitted; reconciliation owns the job. The UI opens its page and never retries the birth.
+        return json_response({"job_id": exc.job_id, "spawn": "unconfirmed"}, 202)
+    except JobRefused as exc:
+        return _refusal(exc)
+    except (StateDirRefused, OSError, sqlite3.Error):
+        log.exception("Tool request unavailable")
+        return error_response(503, "TOOL_UNAVAILABLE", "Tools are unavailable right now. Try refreshing.")

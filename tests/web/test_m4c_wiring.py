@@ -1,0 +1,135 @@
+"""M4c §1 wiring: the real server, recovery with the production outcome mapper, and runner config drift."""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from comic_automation.web import server
+from comic_automation.web.config import load_console_config
+from comic_automation.web.jobs import recovery as rc, runner as r
+from comic_automation.web.jobs.launch_spec import reconstruct as runner_reconstruct
+from comic_automation.web.jobs.store import JobRefused
+from comic_automation.web.state_dir import STATE_DIR_ENV
+from comic_automation.web.launch_registry import LaunchRegistry, exit_code_outcome, watcher_unknown
+from test_web_job_store import ledger  # noqa: F401  (fixture)
+from test_web_recovery import dead  # noqa: F401  (fixture)
+from test_web_runner_receipts import finished, publish  # noqa: F401  (fixture)
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows launch semantics")
+
+
+def test_the_real_server_wires_the_production_verifier_watcher_and_outcome_mapper(ledger):
+    state, _, _ = ledger
+    http, app = server.build_server(state, 0)
+    try:
+        assert app.jobs.store.verifier == app.tools.verify_admission
+        assert app.jobs.store.watcher_observation is watcher_unknown
+        assert app.jobs.outcome_mapper is exit_code_outcome
+    finally:
+        http.server_close()
+
+
+def test_the_production_mapper_imports_a_published_receipt_exactly_once(finished, dead):
+    store, claim, _, _, _ = finished
+    publish(finished)
+    result = rc.reconcile(store, claim.job_id, claim.nonce, 3, outcome_mapper=exit_code_outcome)
+    assert result["state"] == "succeeded" and result["exit_code"] == 0
+    assert rc.reconcile(store, claim.job_id, claim.nonce, 3, outcome_mapper=exit_code_outcome) == result
+    assert [e["event"] for e in store.events(claim.job_id)].count("recovered_receipt") == 1
+
+
+def test_runner_main_reconstructs_with_the_production_registry(ledger, monkeypatch):
+    state, store, _ = ledger
+    seen = {}
+
+    class Started:
+        def run(self):
+            return {"state": "succeeded"}
+
+    def start(store_, job_id, nonce, *, registry=None, **_):
+        seen["registry"] = registry
+        return Started()
+
+    st = state.path.stat()
+    monkeypatch.setenv(STATE_DIR_ENV, str(state.path))
+    monkeypatch.setenv("CBZ_CONSOLE_STATE_IDENTITY", f"{st.st_dev}:{st.st_ino}")
+    monkeypatch.setattr(r.Runner, "start", start)
+    assert r.main(["0" * 26, "0" * 32]) == 0
+    bound = seen["registry"]
+    assert isinstance(getattr(bound, "__self__", None), LaunchRegistry) and bound.__name__ == "reconstruct"
+
+
+def test_the_spawned_runner_environment_reconstructs_the_sealed_launch(tmp_path, monkeypatch):
+    # #224 P1 (connector + Codex): the runner rebuilds the tool environment from the env that
+    # Supervisor._spawn gives it. Capture that env without any process birth, then reconstruct.
+    import types
+    from comic_automation.web.jobs import supervisor as sv
+    library = tmp_path / "Library"
+    (library / "Series").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\someone")
+    monkeypatch.setenv("APPDATA", r"C:\Users\someone\AppData\Roaming")
+    monkeypatch.setenv("PYTHONPATH", r"C:\evil")
+    server_side = LaunchRegistry({"library": (str(library),)}, sys.executable, operator="t")
+    command = admitted(server_side, library)
+    captured = {}
+    monkeypatch.setattr(sv.subprocess, "Popen", lambda *a, **k: captured.update(k["env"]) or object())
+    fake = types.SimpleNamespace(store=types.SimpleNamespace(path=tmp_path, identity=(1, 2)))
+    sv.Supervisor._spawn(fake, {"job_id": "0" * 26, "nonce": "0" * 32})
+    assert "PYTHONPATH" not in captured and captured["USERPROFILE"] == r"C:\Users\someone"
+    runner_side = LaunchRegistry({"library": (str(library),)}, sys.executable, environ=captured, operator="t")
+    assert runner_reconstruct(command, runner_side.reconstruct).seal_document() == command["seal"]
+
+
+# --- which console.toml edits refuse a claim (M4c §1, narrowed) --------------------------------
+
+@pytest.fixture
+def library(tmp_path):
+    root = tmp_path / "Library"
+    (root / "Series").mkdir(parents=True)
+    return root
+
+
+def admitted(reg, library):
+    p = reg.preview({"tool": "maintenance", "params": {"root": str(library / "Series")}})
+    q = p.request
+    return {"tool_id": q.tool_id, "kind": q.kind, "readonly": q.readonly, "dry_run": q.dry_run,
+            "effects": list(q.effects), "seal": dict(q.seal)}
+
+
+def config(tmp_path, name, library, port=0, python=""):
+    path = tmp_path / name
+    path.write_text(f"[server]\nport = {port}\n[paths]\nlibrary = ['{library}']\n"
+                    f"[python]\nexecutable = '{python}'\n", encoding="utf-8")
+    return load_console_config(path, environ={})
+
+
+def registry_for(cfg):
+    return LaunchRegistry(cfg.paths, cfg.python_executable, operator="t")
+
+
+def test_a_port_only_edit_leaves_the_claim_valid(tmp_path, library):
+    command = admitted(registry_for(config(tmp_path, "a.toml", library)), library)
+    edited = registry_for(config(tmp_path, "b.toml", library, port=8123))
+    assert runner_reconstruct(command, edited.reconstruct).seal_document() == command["seal"]
+
+
+def test_a_changed_interpreter_refuses_the_claim(tmp_path, library):
+    command = admitted(registry_for(config(tmp_path, "a.toml", library)), library)
+    other = tmp_path / "py" / "python.exe"
+    other.parent.mkdir()
+    shutil.copyfile(sys.executable, other)            # hashed only, never run
+    edited = registry_for(config(tmp_path, "b.toml", library, python=str(other)))
+    with pytest.raises(JobRefused, match="RECONSTRUCTED_LAUNCH_CHANGED"):
+        runner_reconstruct(command, edited.reconstruct)
+
+
+def test_a_root_removed_from_paths_refuses_the_claim(tmp_path, library):
+    command = admitted(registry_for(config(tmp_path, "a.toml", library)), library)
+    elsewhere = tmp_path / "Elsewhere"
+    elsewhere.mkdir()
+    edited = registry_for(config(tmp_path, "b.toml", elsewhere))
+    with pytest.raises(JobRefused, match="PATH_OUTSIDE_ROOTS:library"):
+        runner_reconstruct(command, edited.reconstruct)

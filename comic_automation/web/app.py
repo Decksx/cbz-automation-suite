@@ -58,8 +58,10 @@ _STATIC_TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 
+# Every status a route can return needs its reason phrase: a bare "202" is an
+# invalid WSGI status line (wsgiref asserts), so an admitted /runs job would 500.
 _STATUS_TEXT = {
-    200: "OK", 303: "See Other", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+    200: "OK", 202: "Accepted", 303: "See Other", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed", 409: "Conflict", 411: "Length Required", 413: "Payload Too Large",
     415: "Unsupported Media Type", 421: "Misdirected Request", 422: "Unprocessable Entity",
     500: "Internal Server Error",
@@ -237,6 +239,10 @@ class ConsoleApp:
         job_response = dispatch(self, req)
         if job_response is not None:
             return job_response
+        from .tool_routes import dispatch as tool_dispatch  # M4c: same gates as the job routes
+        tool_response = tool_dispatch(self, req)
+        if tool_response is not None:
+            return tool_response
         handler = self.routes.get(("GET" if method == "HEAD" else method, path))
         if handler is None:
             if any(p == path for (_, p) in self.routes):
