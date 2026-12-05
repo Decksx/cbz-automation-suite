@@ -271,7 +271,7 @@ default to `None`, preserving the previous single-stage behavior. Each later
 stage consumes the images produced by the preceding stage.
 
 The `mosaic` stage uses Camelia's separately installed Aletheia-Lens backend.
-Set it up once with `C:\git\camelia\scripts\setup_aletheia.ps1` before enabling
+Set it up once with `C:\git\ComicAutomation\_related\autodecen\scripts\setup_aletheia.ps1` before enabling
 it in the watcher. A missing backend fails that book before it is routed; the
 watcher's existing directory rollback handling remains in effect.
 
@@ -316,7 +316,8 @@ Equivalent command-line use:
 python -m scripts.cbz_watcher --ai-decensor --ai-decensor-model black_bars --ai-decensor-model transparent_black --ai-decensor-model white_bars --ai-decensor-model mosaic
 ```
 
-The default installation paths are `C:\git\camelia` and
+The default Camelia checkout is `_related/autodecen` under this repository
+(`C:\git\ComicAutomation\_related\autodecen` in the desktop checkout). The default Python is
 `C:\ProgramData\miniconda3\envs\camelia_env\python.exe`. Override them with
 `CBZ_CAMELIA_ROOT` and `CBZ_CAMELIA_PYTHON`, or with `--camelia-root` and
 `--camelia-python`. Use `--ai-decensor-backup-dir` to select a different local
