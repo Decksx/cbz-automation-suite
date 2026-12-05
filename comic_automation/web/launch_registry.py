@@ -9,8 +9,12 @@ classification and the ``seal``, but no browser parameters. So one
   returns a ``VerifiedRequest`` whose classification comes from the schema and
   the resolved values, never from the browser.
 * ``reconstruct(command)`` is the runner's ``registry``. It rebuilds the spec
-  from current trusted inputs. The only value it takes from the command is the
-  sealed argument list, which it accepts after three separate checks:
+  from current trusted inputs. Before any of the schema's metadata is used, it
+  checks the schema file and then the entry source against their seals. The
+  tool is rebuilt from the exact schema bytes that were hashed, so a changed
+  parser factory or module is refused before it is imported or called. The
+  only value it takes from the command is the sealed argument list, which it
+  accepts after three separate checks:
 
   - **shape:** the arguments round-trip through the tool's own argparse parser
     back to schema parameters, and ``build_argv`` reproduces them exactly;
@@ -32,6 +36,7 @@ import hashlib
 import importlib
 import importlib.util
 import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -42,7 +47,7 @@ from .config import REPO_ROOT
 from .jobs.launch_spec import FileSeal, LaunchSpec
 from .jobs.store import JobRefused, VerifiedRequest
 from .path_policy import PathRefused, check_paths
-from .tool_schema import SCHEMA_DIR, Tool, load_registry
+from .tool_schema import SCHEMA_DIR, SchemaError, Tool, _reject_duplicate_keys, load_registry, validate_tool
 
 # Tools with a reviewed launch path. Adding one needs its own schema and parity tests.
 SUPPORTED_TOOLS = frozenset({"maintenance"})
@@ -60,6 +65,15 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def tool_from_bytes(data: bytes, *, origin: str) -> Tool:
+    """Parse a schema from bytes already checked against its seal (no second read of the file)."""
+    try:
+        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+        return validate_tool(raw, origin=origin)
+    except (UnicodeDecodeError, json.JSONDecodeError, SchemaError) as exc:
+        raise JobRefused("LAUNCH_INPUT_CHANGED:registry") from exc
 
 
 def exit_code_outcome(code: int) -> str:
@@ -164,20 +178,36 @@ class LaunchRegistry:
                                kind=c["kind"], readonly=c["readonly"], dry_run=c["dry_run"],
                                effects=tuple(c["effects"]))
 
+    def _sealed(self, seal: Mapping[str, Any], role: str) -> str:
+        found = [f for f in seal.get("files", ()) if isinstance(f, Mapping) and f.get("role") == role]
+        if len(found) != 1 or not isinstance(found[0].get("sha256"), str):
+            raise JobRefused("INVALID_COMMAND")
+        return found[0]["sha256"]
+
     def reconstruct(self, command: Mapping[str, Any]) -> LaunchSpec:
         """Launch: rebuild from current trusted inputs; accept only the sealed arguments, checked."""
-        tool = self.tool(command.get("tool_id"))
+        self.tool(command.get("tool_id"))                  # supported and known
         seal = command.get("seal")
         if not isinstance(seal, Mapping):
             raise JobRefused("INVALID_COMMAND")
+
+        # The schema names the module and parser factory, so it is checked against
+        # its seal BEFORE any of that metadata is used, and the tool is rebuilt from
+        # the exact bytes that were hashed. Otherwise a schema-only change to the
+        # parser factory would run the new factory before the final seal check refused.
+        schema_bytes = self.schema_file(self.tools[command["tool_id"]]).read_bytes()
+        if hashlib.sha256(schema_bytes).hexdigest() != self._sealed(seal, "registry"):
+            raise JobRefused("LAUNCH_INPUT_CHANGED:registry")
+        tool = tool_from_bytes(schema_bytes, origin=f"{command['tool_id']}.json")
+        if tool.id != command["tool_id"]:
+            raise JobRefused("LAUNCH_INPUT_CHANGED:registry")
 
         # The entry file is re-hashed BEFORE the parser is imported, so code from a
         # changed source never runs here. The parser must live in that same file.
         module, _, factory = tool.parser.partition(":")
         if module != tool.module or not factory:
             raise JobRefused("PARSER_NOT_SEALED")
-        sealed_source = [f for f in seal.get("files", ()) if isinstance(f, Mapping) and f.get("role") == "source"]
-        if len(sealed_source) != 1 or _sha256(self.entry_source(tool)) != sealed_source[0].get("sha256"):
+        if _sha256(self.entry_source(tool)) != self._sealed(seal, "source"):
             raise JobRefused("LAUNCH_INPUT_CHANGED:source")
         parser = getattr(importlib.import_module(module), factory)()
 
