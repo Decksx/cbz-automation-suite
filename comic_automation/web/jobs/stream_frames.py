@@ -124,7 +124,7 @@ def encode_page(page: dict, observation: dict, row: dict) -> EncodedPage:
 
 def error_frame(reason: str) -> bytes:
     """Use only fixed public errors; exceptions and private paths stay private."""
-    allowed = {"LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED"}
+    allowed = {"LOG_UNAVAILABLE", "SLOW_SUBSCRIBER", "INVALID_LOG_CURSOR", "READER_START_FAILED", "SESSION_EXPIRED"}
     return _frame("error", {"code": reason if reason in allowed else "STREAM_CLOSED"})
 
 
