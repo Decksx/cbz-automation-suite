@@ -29,7 +29,7 @@ def registry(library):
 
 def admitted(registry, params):
     """The command the job store would persist for this admission (store.admit's payload fields)."""
-    request = registry.verify({"tool": "maintenance", "params": params})
+    request = registry.preview({"tool": "maintenance", "params": params}).request
     return {"tool_id": request.tool_id, "kind": request.kind, "readonly": request.readonly,
             "dry_run": request.dry_run, "effects": list(request.effects), "seal": dict(request.seal)}
 
@@ -114,7 +114,7 @@ def test_a_sealed_path_moved_outside_its_root_is_refused(registry, library, tmp_
 
 
 def test_admission_applies_the_path_policy(registry, tmp_path):
-    assert refused(lambda: registry.verify({"tool": "maintenance", "params": {"root": str(tmp_path)}})) \
+    assert refused(lambda: registry.preview({"tool": "maintenance", "params": {"root": str(tmp_path)}})) \
         == "PATH_OUTSIDE_ROOTS:library"
 
 
@@ -139,12 +139,12 @@ def test_a_schema_file_changed_after_admission_is_refused_before_its_metadata_is
 # --- trusted inputs and refusals ---------------------------------------------------------------
 
 def test_unknown_tool_missing_interpreter_and_bad_requests_refuse(registry, library, tmp_path):
-    assert refused(lambda: registry.verify({"tool": "gap_checker", "params": {}})) == "UNKNOWN_TOOL"
-    assert refused(lambda: registry.verify({"tool": "maintenance", "params": {}, "argv": []})) == "INVALID_REQUEST"
-    assert refused(lambda: registry.verify({"tool": "maintenance", "params": {"root": str(library), "x": 1}})) \
+    assert refused(lambda: registry.preview({"tool": "gap_checker", "params": {}})) == "UNKNOWN_TOOL"
+    assert refused(lambda: registry.preview({"tool": "maintenance", "params": {}, "argv": []})) == "INVALID_REQUEST"
+    assert refused(lambda: registry.preview({"tool": "maintenance", "params": {"root": str(library), "x": 1}})) \
         == "INVALID_PARAMETERS"
     missing = LaunchRegistry({"library": (str(library),)}, str(tmp_path / "python.exe"), operator="t")
-    assert refused(lambda: missing.verify({"tool": "maintenance", "params": {"root": str(library)}})) \
+    assert refused(lambda: missing.preview({"tool": "maintenance", "params": {"root": str(library)}})) \
         == "INTERPRETER_MISSING"
 
 
@@ -157,7 +157,7 @@ def test_a_valid_schema_without_a_reviewed_launch_path_is_refused(library, tmp_p
     (schemas / "maintenance2.json").write_text(json.dumps(dict(raw, id="maintenance2")), encoding="utf-8")
     reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
     assert "maintenance2" in reg.tools
-    assert refused(lambda: reg.verify({"tool": "maintenance2", "params": {"root": str(library)}})) == "UNKNOWN_TOOL"
+    assert refused(lambda: reg.preview({"tool": "maintenance2", "params": {"root": str(library)}})) == "UNKNOWN_TOOL"
 
 
 def test_the_environment_is_built_from_scratch(library):
@@ -213,7 +213,7 @@ def test_a_changed_entry_source_is_refused_before_the_parser_is_imported(fake_to
     pkg, marker, schemas, write_schema = fake_tool
     write_schema("m4bfake.tool:build_parser")
     reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
-    request = reg.verify({"tool": "fake", "params": {"root": str(library)}})
+    request = reg.preview({"tool": "fake", "params": {"root": str(library)}}).request
     assert not marker.exists()                                  # admission never imports the tool
     command = {"tool_id": "fake", "kind": request.kind, "readonly": request.readonly,
                "dry_run": request.dry_run, "effects": list(request.effects), "seal": dict(request.seal)}
@@ -228,7 +228,7 @@ def test_a_schema_only_parser_factory_change_runs_nothing_before_refusal(fake_to
     pkg, marker, schemas, write_schema = fake_tool
     write_schema("m4bfake.tool:build_parser")
     reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
-    request = reg.verify({"tool": "fake", "params": {"root": str(library)}})
+    request = reg.preview({"tool": "fake", "params": {"root": str(library)}}).request
     command = {"tool_id": "fake", "kind": request.kind, "readonly": request.readonly,
                "dry_run": request.dry_run, "effects": list(request.effects), "seal": dict(request.seal)}
     write_schema("m4bfake.tool:other_parser")
@@ -241,7 +241,7 @@ def test_a_parser_outside_the_entry_module_is_not_sealed(fake_tool, library):
     pkg, marker, schemas, write_schema = fake_tool
     write_schema("m4bfake:build_parser")
     reg = LaunchRegistry({"library": (str(library),)}, sys.executable, schema_dir=schemas, operator="t")
-    request = reg.verify({"tool": "fake", "params": {"root": str(library)}})
+    request = reg.preview({"tool": "fake", "params": {"root": str(library)}}).request
     command = {"tool_id": "fake", "kind": request.kind, "readonly": request.readonly,
                "dry_run": request.dry_run, "effects": list(request.effects), "seal": dict(request.seal)}
     assert refused(lambda: reg.reconstruct(command)) == "PARSER_NOT_SEALED"
