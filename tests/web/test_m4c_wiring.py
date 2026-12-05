@@ -62,6 +62,27 @@ def test_runner_main_reconstructs_with_the_production_registry(ledger, monkeypat
     assert isinstance(getattr(bound, "__self__", None), LaunchRegistry) and bound.__name__ == "reconstruct"
 
 
+def test_the_spawned_runner_environment_reconstructs_the_sealed_launch(tmp_path, monkeypatch):
+    # #224 P1 (connector + Codex): the runner rebuilds the tool environment from the env that
+    # Supervisor._spawn gives it. Capture that env without any process birth, then reconstruct.
+    import types
+    from comic_automation.web.jobs import supervisor as sv
+    library = tmp_path / "Library"
+    (library / "Series").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\someone")
+    monkeypatch.setenv("APPDATA", r"C:\Users\someone\AppData\Roaming")
+    monkeypatch.setenv("PYTHONPATH", r"C:\evil")
+    server_side = LaunchRegistry({"library": (str(library),)}, sys.executable, operator="t")
+    command = admitted(server_side, library)
+    captured = {}
+    monkeypatch.setattr(sv.subprocess, "Popen", lambda *a, **k: captured.update(k["env"]) or object())
+    fake = types.SimpleNamespace(store=types.SimpleNamespace(path=tmp_path, identity=(1, 2)))
+    sv.Supervisor._spawn(fake, {"job_id": "0" * 26, "nonce": "0" * 32})
+    assert "PYTHONPATH" not in captured and captured["USERPROFILE"] == r"C:\Users\someone"
+    runner_side = LaunchRegistry({"library": (str(library),)}, sys.executable, environ=captured, operator="t")
+    assert runner_reconstruct(command, runner_side.reconstruct).seal_document() == command["seal"]
+
+
 # --- which console.toml edits refuse a claim (M4c §1, narrowed) --------------------------------
 
 @pytest.fixture
