@@ -23,6 +23,7 @@ from ..config import REPO_ROOT
 from ..state_dir import STATE_DIR_ENV
 from . import recovery
 from .store import JobRefused, JobStore
+from .stream_manager import SharedLogReaders, _unobserved
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class Supervisor:
             raise JobRefused("CONSOLE_OWNERSHIP_REQUIRED")
         self.state = state
         self.store = JobStore(state, verifier=verifier, watcher_observation=watcher_observation)
+        self.streams = SharedLogReaders(self.store)
         self.outcome_mapper = outcome_mapper
         self.interval, self.page_size = interval, page_size
         self._condition = threading.Condition()
@@ -174,6 +176,35 @@ class Supervisor:
         with self._operation():
             return JobActions(self.store).stop(job_id, nonce, version, actor=actor)
 
+    def subscribe_logs(self, job_id, *, cursor="0", session_valid):
+        """Transfer one subscription to HTTP; the manager retains source lifetime."""
+        with self._operation():
+            return self.streams.subscribe_current(job_id, cursor=cursor, session_valid=session_valid)
+
+    def read_log(self, job_id, *, cursor="0", limit=1000):
+        """Read one page and the last durable advisory snapshot, without writes.
+
+        Generation/version checks reject an observer or lifecycle transition
+        during the source read. In particular an index observed concurrently
+        must not be hidden by the generation-zero no-writer fallback.
+        """
+        from .log_service import JobLogs
+        from .stream_frames import polling_page
+        with self._operation():
+            row = self.store.get(job_id)
+            before = self.streams.observations.snapshot(job_id, row["nonce"])
+            # Polling does not persist that it observed an index. Only rows
+            # that provably never had a runner may synthesize absence here;
+            # otherwise a later vanished zero-byte index would be hidden.
+            page = JobLogs(self.store, job_id).read_page(
+                cursor=cursor, limit=limit, allow_unobserved=_unobserved(row))
+            after = self.streams.observations.snapshot(job_id, row["nonce"])
+            current = self.store.get(job_id)
+            if (before["generation"] != after["generation"] or current["nonce"] != row["nonce"]
+                    or current["state_version"] != row["state_version"]):
+                raise JobRefused("LOG_VIEW_CHANGED")
+            return polling_page(page, before, row)
+
     def recheck_job(self, job_id, nonce, version, *, actor, note):
         """Retain ownership while recovery samples fresh proof and commits."""
         from .actions import JobActions
@@ -198,6 +229,12 @@ class Supervisor:
         try:
             if not self.reconcile_once():
                 raise JobRefused("STARTUP_PASS_ALREADY_IN_FLIGHT")
+            try:
+                self.streams.initialize()
+            except JobRefused:
+                if self._stop.is_set():
+                    raise JobRefused("SUPERVISOR_CLOSED_DURING_STARTUP") from None
+                raise
             with self._condition:
                 if self._stop.is_set():
                     raise JobRefused("SUPERVISOR_CLOSED_DURING_STARTUP")
@@ -263,6 +300,7 @@ class Supervisor:
             raise JobRefused("INVALID_SHUTDOWN_TIMEOUT")
         deadline = time.monotonic() + timeout
         self._stop.set()
+        streams_settled = self.streams.close(max(0, deadline - time.monotonic()))
         with self._condition:
             self._ready = False
             self._condition.wait_for(lambda: not self._active, timeout=max(0, deadline - time.monotonic()))
@@ -271,12 +309,14 @@ class Supervisor:
         if settled and thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(0, deadline - time.monotonic()))
             settled = not thread.is_alive()
-        return settled
+        return settled and streams_settled
 
     def wait_closed(self):
         """Retain the caller/console guard until all actual service work exits."""
         self._stop.set()
+        self.streams.close(0)
         with self._condition:
             self._condition.wait_for(lambda: not self._active)
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join()
+        self.streams.wait_closed()
