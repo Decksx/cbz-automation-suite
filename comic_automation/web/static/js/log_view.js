@@ -7,6 +7,7 @@ import { readEventStream } from "./stream.js";
 import { LogModel, offset } from "./log_model.js";
 
 const CACHE = "cbz-console-log-tail"; // One bounded slot, not one per historical job.
+const TERMINAL = new Set(["admission_expired", "refused", "succeeded", "failed", "stopped", "lost"]);
 
 function loadCache() {
   try { return JSON.parse(sessionStorage.getItem(CACHE)); } catch { return null; }
@@ -30,6 +31,9 @@ export function startLogView(container, job, onState) {
   let model = new LogModel(job, loadCache());
   let committed = model.snapshot();
   let complete = false;
+  let unobserved = false;
+  let jobState = job.state;
+  const settled = () => TERMINAL.has(jobState) && (complete || unobserved);
   let dirty = true;
   let renderedState = -1n, renderedProgress = -1n;
   let streaming = true;
@@ -59,6 +63,7 @@ export function startLogView(container, job, onState) {
     if (event === "log" || event === "gap") dirty = model.record(data) || dirty;
     else if (event === "state" && model.acceptState(data)) {
       onState(data);
+      jobState = data.state;
       renderedState = model.stateVersion;
     }
     else if (event === "progress" && model.acceptProgress(data)) {
@@ -67,10 +72,18 @@ export function startLogView(container, job, onState) {
       renderedProgress = model.generation;
     } else if (event === "log_status") {
       complete = data.eof === true && data.log_status === "complete";
-      status.textContent = complete ? "Log complete." : ({live:"Following output…", unobserved:"No log has been written yet.",
+      unobserved = data.log_status === "unobserved";
+      status.textContent = complete ? (TERMINAL.has(jobState) ? "Log complete." : "Log complete; waiting for job status.")
+        : unobserved && TERMINAL.has(jobState) ? "No log was written." : ({live:"Following output…", unobserved:"No log has been written yet.",
         complete:"Loading saved log pages…",
         unknown_tail:"The log tail is uncertain; this job may need rechecking.", unavailable:"Log evidence is unavailable."}[data.log_status]
         || "Waiting for log evidence…");
+      if (streaming && settled()) {
+        // Shared readers deliberately keep SSE open. Cancel the browser's
+        // reader only after the final display batch and lifecycle both settle.
+        flush();
+        throw new ApiError(0, "LOG_FINISHED", "Job and log observation complete.");
+      }
       if (streaming && !complete && data.log_status === "complete"
           && offset(model.cursor) < offset(data.proven_offset)) {
         // The producer has finished. Bulk catch-up should not wait through the
@@ -97,9 +110,10 @@ export function startLogView(container, job, onState) {
     try {
       const body = await openLogStream(job.job_id, {cursor:committed.cursor, signal});
       await readEventStream(body, frame, {signal, onBatch:flush});
-      if (complete || signal.aborted) return;
+      if (settled() || signal.aborted) return;
     } catch (error) {
       if (signal.aborted) return;
+      if (error.code === "LOG_FINISHED") return;
       if (error.status === 401) {
         status.textContent = "Your sign-in expired. Relaunch the console to continue. Running jobs are unaffected.";
         return;
@@ -120,7 +134,9 @@ export function startLogView(container, job, onState) {
         frame({event:"progress", data:page.progress});
         frame({event:"log_status", data:page});
         flush();
-        if (complete) return;
+        // EOF can precede receipt/finalization. Keep observing lifecycle at
+        // the idle cadence until the job also reaches a terminal state.
+        if (settled()) return;
         // Drain an existing backlog without inserting the idle polling delay
         // between pages. A live partial line may prove bytes without yielding
         // a record, so require actual cursor progress to avoid a busy loop.
