@@ -286,8 +286,10 @@ def test_an_edit_during_a_pending_preview_discards_its_answer(console, browser):
         page.click("#tool-preview")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "true")
         page.select_option("#tool-workers", "2")
-        page.unroute("**/api/tools/maintenance/preview")
+        # Release before unrouting: Playwright 1.65 (CI) settles a pending route
+        # itself on unroute, and a later continue_ raises "already handled".
         held.pop().continue_()                                  # the real answer, for the old values
+        page.unroute("**/api/tools/maintenance/preview")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
         expect(page.locator("#tools-status")).to_have_text(
             "Settings changed while previewing. Preview again before running.")
