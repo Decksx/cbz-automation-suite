@@ -57,6 +57,9 @@ def test_bounded_log_model(case):
     script = ("import assert from 'node:assert/strict';\n"
               f"const {{LogModel,offset,MAX_TAIL_CHARS,MAX_TAIL_PARTS}}=await import('data:text/javascript;base64,{source}');\n"
               "const job={job_id:'job',nonce:'0'.repeat(32)};\n" + case)
+    # Hosted Windows full-suite runs can exhaust 20s starting/running Node
+    # (PR #225 CI); retain a finite hang bound without treating cold-process
+    # scheduling as a decoder/model performance contract. Assertions stay exact.
     result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script],
-                            capture_output=True, text=True, timeout=20, encoding="utf-8")
+                            capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert result.returncode == 0, result.stderr
