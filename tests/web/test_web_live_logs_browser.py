@@ -387,3 +387,45 @@ def test_polling_log_eof_keeps_observing_until_job_finalizes(jobs_console, brows
         assert page.locator(".log-tail").text_content() == "finished\n"
     finally:
         context.close()
+
+
+def test_polling_rejects_partial_page_and_replays_from_displayed_checkpoint(jobs_console, browser):
+    """A rejected page must not leave an unseen cursor in the model on retry."""
+    session, rows = jobs_console
+    job = rows[-1]
+    context = browser.new_context()
+    page = context.new_page()
+    cursors = []
+
+    def polling(route, _):
+        cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
+        if len(cursors) == 1:
+            records = [
+                {"type":"line", "from":"6", "to":"12", "text":"first\n",
+                 "continued":False, "fragment":False},
+                {"type":"gap", "from":"12", "to":"18", "reason":"invalid-fixture-reason"},
+            ]
+        else:
+            # Replaying the same source bytes in a larger valid record must
+            # not collide with the unseen offset left by the rejected page.
+            records = [{"type":"line", "from":"6", "to":"18", "text":"first\nlast!\n",
+                        "continued":False, "fragment":False}]
+        return route.fulfill(json={"cursor":"6", "next_cursor":"18", "proven_offset":"18",
+            "records":records, "state":dict(job,state="succeeded",state_version="2"),
+            "progress":{"generation":"2", "cursor":"18", "progress":None},
+            "eof":True, "log_status":"complete"})
+
+    # Commit an existing prefix before entering polling, then fail halfway
+    # through a page. Both the old prefix and recovered bytes must appear once.
+    install(page, [job], lambda r,j:r.fulfill(
+        body=line("saved\n",0,6)+"event: log\ndata: {", content_type="text/event-stream"), polling=polling)
+    try:
+        page.goto(_login_url(session))
+        page.locator("#job-rows button").click()
+        sync_api.expect(page.get_by_text("Log complete.",exact=True)).to_be_visible(timeout=10000)
+        assert cursors == ["6", "6"]
+        assert page.locator(".log-tail").text_content() == "saved\nfirst\nlast!\n"
+        cache = page.evaluate("JSON.parse(sessionStorage.getItem('cbz-console-log-tail'))")
+        assert cache["cursor"] == "18" and cache["text"] == "saved\nfirst\nlast!\n"
+    finally:
+        context.close()
