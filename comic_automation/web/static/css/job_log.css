@@ -1,0 +1,15 @@
+/* D4 component styles; the shared console shell remains independently owned. */
+.log-tail {
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: .75rem;
+  border: 1px solid currentColor;
+  border-radius: .25rem;
+  font-size: .875rem;
+}
+.job-note { box-sizing: border-box; display: block; width: 100%; max-width: 40rem; margin-block: .5rem; }
+.job-actions > button { margin: .25rem .5rem .25rem 0; }

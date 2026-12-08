@@ -24,10 +24,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(method, path, body) {
+export async function api(method, path, body, { signal } = {}) {
   const headers = { Accept: "application/json" };
   if (browserKey) headers["X-Session-Key"] = browserKey;
-  const init = { method, headers, credentials: "same-origin" };
+  const init = { method, headers, credentials: "same-origin", signal };
   if (method !== "GET" && method !== "HEAD") {
     headers["Content-Type"] = "application/json";
     if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
@@ -37,6 +37,29 @@ export async function api(method, path, body) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(response.status, data.error, data.message, data.details);
   return data;
+}
+
+// Fetch SSE with the same two-part session as JSON. EventSource cannot supply
+// X-Session-Key or inspect the JSON expiry/refusal response, so it is unsuitable
+// here. The caller owns cancellation and passes the body to readEventStream.
+export async function openLogStream(jobId, { cursor = "0", signal } = {}) {
+  if (typeof cursor !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(cursor)
+      || BigInt(cursor) > 9223372036854775807n) throw new Error("Invalid log cursor.");
+  const headers = { Accept: "text/event-stream", "Last-Event-ID": cursor };
+  if (browserKey) headers["X-Session-Key"] = browserKey;
+  const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stream`, {
+    method: "GET", headers, credentials: "same-origin", signal,
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, data.error, data.message, data.details);
+  }
+  if (response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "text/event-stream"
+      || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    throw new ApiError(502, "INVALID_LOG_STREAM", "The server did not return a log stream.");
+  }
+  return response.body;
 }
 
 // Loads the session (operator, CSRF token, server version). Call once at start.
