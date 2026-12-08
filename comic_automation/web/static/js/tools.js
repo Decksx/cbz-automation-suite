@@ -6,9 +6,10 @@
 //     PREVIEW_STALE if anything that decides the launch moved since;
 //   - a normal (writing) run needs its own confirmation checkbox;
 //   - a run request is sent at most once per preview. Whatever happens, admitted,
-//     admitted with an unconfirmed start, refused, or no answer at all, the
-//     preview is spent and the page never retries on its own, because a second
-//     admission could start the same job twice.
+//     admitted with an unconfirmed start, refused, a server error or no answer
+//     at all, the preview is spent and the page never retries on its own,
+//     because a second admission could start the same job twice. Only a 4xx
+//     refusal is reported as "not started"; anything else may have admitted.
 import { api } from "./api.js";
 import { h } from "./h.js";
 import { buildForm } from "./form.js";
@@ -91,6 +92,12 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
       status("Building the preview…");
       try {
         const response = await api("POST", `/api/tools/${encodeURIComponent(toolId)}/preview`, { params });
+        // Settings stay editable while the server works. An answer for values
+        // that are no longer on screen must not come back as a ready preview.
+        if (JSON.stringify(form.values()) !== JSON.stringify(params)) {
+          status("Settings changed while previewing. Preview again before running.");
+          return;
+        }
         preview = { params, snapshot: JSON.stringify(params), response };
         showPreview(response);
         status(response.dry_run ? "Preview ready. Check the command, then run it." :
@@ -138,10 +145,13 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
           // The job exists whatever the jobs view does; its own card reports its errors.
         }
       } catch (err) {
-        if (err.status === undefined) {
-          notice("The console didn't answer, so the job may or may not have started. " +
-            "Check Jobs before running again.");
-          status("No answer from the console.");
+        // No answer, or a server error: admission may already have committed
+        // (#224's missing 202 phrase failed only after admission), so neither
+        // can be read as "not started". A 4xx is a refusal before admission.
+        if (err.status === undefined || err.status >= 500) {
+          const said = err.status === undefined ? "The console didn't answer" : `The console reported an error (${err.message})`;
+          notice(`${said}, so the job may or may not have started. Check Jobs before running again.`);
+          status(err.status === undefined ? "No answer from the console." : "Job state unknown.");
         } else {
           notice(failure(err, "starting the job"));
           status(err.code === "PREVIEW_STALE" ? "Preview again before running." : "The job was not started.");
