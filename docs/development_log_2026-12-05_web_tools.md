@@ -29,9 +29,15 @@ wiring in `index.html`, `main.js` and `console.css`.
     - 202: the job is accepted, and `onJobCreated` opens it.
     - 202 with `spawn: "unconfirmed"`: the card says the start couldn't be
       confirmed and not to run the job again.
-    - 409 or 503: the card shows the server's message.
-    - No answer: the card says the job may or may not have started, and to
-      check Jobs first.
+    - 4xx (409 and so on): the card shows the server's message, because the
+      job was refused before admission.
+    - Any 5xx, or no answer: the card says the job may or may not have
+      started, and to check Jobs first. #224 showed that a server error can
+      come after admission has committed: its missing 202 phrase failed only
+      once the job was admitted (codex-lead's #226 review, P2).
+  - A preview answer that arrives after a setting changed is discarded, so a
+    late answer can't offer Run for values no longer on screen (connector P2,
+    codex-lead P3).
   - A 422 `INVALID_PARAMETERS` puts each refusal beside its field, sets
     `aria-invalid` and focuses the first refused field. Path refusal codes have
     plain-language text. An unknown code is still shown, with the code.
@@ -46,7 +52,7 @@ wiring in `index.html`, `main.js` and `console.css`.
 
 ## Verification
 
-- `tests/web/test_web_tools_browser.py`: 6 installed-Edge tests against a
+- `tests/web/test_web_tools_browser.py`: 7 installed-Edge tests against a
   real server with a real configured library root. Preview always reaches the
   real registry. Every `/runs` request is intercepted, so no test can admit a
   job or let a runner be born.
@@ -56,7 +62,10 @@ wiring in `index.html`, `main.js` and `console.css`.
   though, a waiting test timed out at 5 s with Run still disabled. With the
   longer wait, the file passed in 1 full-suite run and 5 runs of the file on
   its own (4 under xdist, 1 serial).
-- Guards proven load-bearing: each of the 8 `tools.js` guards was removed on
+- `route.fetch()` isn't used: it resolves the console's `<label>.localhost`
+  host outside the browser, and CI's runner can't (getaddrinfo ENOTFOUND on
+  #226's first CI run). Real preview responses are observed instead.
+- Guards proven load-bearing: each of the 10 `tools.js` guards was removed on
   its own (`mutants_m5_tools.py`), and each removal failed the test that
   claims it:
 
@@ -70,6 +79,8 @@ wiring in `index.html`, `main.js` and `console.css`.
   | confirmation value | `test_run_sends_exactly_the_previewed_values_once` |
   | confirmation reset | `test_a_normal_run_needs_confirmation_and_shows_the_servers_refusal` |
   | unconfirmed-spawn notice | `test_stale_unconfirmed_silent_and_slow_runs_are_never_retried` |
+  | 5xx read as unknown, not refused | `test_stale_unconfirmed_silent_and_slow_runs_are_never_retried` |
+  | late preview answer discarded | `test_an_edit_during_a_pending_preview_discards_its_answer` |
 
 ## Accepted limitations and open items
 
