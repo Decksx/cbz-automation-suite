@@ -66,7 +66,7 @@ def test_stream_replay_metadata_and_fenced_actions(jobs_console, browser):
                 "label":"current", "done":1, "total":2, "percent":50}})
             + frame("progress", {"generation":"1", "cursor":"1", "progress":{
                 "label":"stale", "done":0, "total":2, "percent":0}})
-            + frame("log_status", {"eof":True, "log_status":"complete", "proven_offset":"4"}))
+            + frame("log_status", {"eof":False, "log_status":"live", "proven_offset":"4"}))
 
     def action(route, _):
         calls.append(route.request.post_data_json)
@@ -77,11 +77,16 @@ def test_stream_replay_metadata_and_fenced_actions(jobs_console, browser):
         return route.fulfill(json={"job":dict(row,state="admitted",state_version=3) if later else row,
                                    "events":[], "next":None if later else "9"})
 
-    install(page, [job], lambda r,j:r.fulfill(body=wire, content_type="text/event-stream"), detail=detail, action=action)
+    def polling(route, row):
+        return route.fulfill(json={"cursor":"4","next_cursor":"4","records":[],"state":dict(row,state_version="4"),
+            "progress":{"generation":"2","cursor":"4","progress":None},
+            "eof":False,"log_status":"live","proven_offset":"4"})
+
+    install(page, [job], lambda r,j:r.fulfill(body=wire, content_type="text/event-stream"), detail=detail, polling=polling, action=action)
     try:
         page.goto(_login_url(session))
         page.locator("#job-rows button").click()
-        sync_api.expect(page.get_by_text("Log complete.", exact=True)).to_be_visible()
+        sync_api.expect(page.locator(".log-tail")).to_contain_text("last line")
         text = page.locator(".log-tail").text_content()
         assert text.count(injection) == 1 and "unavailable: retention" in text and "last line" in text
         assert page.locator(".log-tail img").count() == 0
@@ -169,7 +174,7 @@ def test_incomplete_stream_resumes_only_displayed_bytes_through_polling(jobs_con
         cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
         return route.fulfill(json={"cursor":"1", "next_cursor":"2", "records":[
             {"type":"line", "from":"1", "to":"2", "text":"second\n"}],
-            "state":dict(job,state_version="2"), "progress":{
+            "state":dict(job,state="succeeded",state_version="2"), "progress":{
                 "generation":"1", "cursor":"1", "progress":{"label":"stale","done":0,"total":2,"percent":0}},
             "eof":True, "log_status":"complete", "proven_offset":"2"})
 
@@ -235,7 +240,7 @@ def test_failed_render_does_not_commit_unseen_source_bytes(jobs_console, browser
         cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
         return route.fulfill(json={"cursor":"0", "next_cursor":"1", "records":[
             {"type":"line", "from":"0", "to":"1", "text":"first\n"}],
-            "state":dict(job,state_version="2"), "progress":{
+            "state":dict(job,state="succeeded",state_version="2"), "progress":{
                 "generation":"1", "cursor":"1", "progress":None},
             "eof":True, "log_status":"complete", "proven_offset":"1"})
 
@@ -274,7 +279,7 @@ def test_polling_drains_backlog_but_waits_when_no_record_advances(jobs_console, 
         empty[0] = False
         return route.fulfill(json={"cursor":str(start),"next_cursor":str(end),"proven_offset":"3",
             "records":[] if end==start else [{"type":"line","from":str(start),"to":str(end),"text":"line\n"}],
-            "state":dict(job,state_version="2"),"progress":{"generation":"2","cursor":"0","progress":None},
+            "state":dict(job,state="succeeded",state_version="2"),"progress":{"generation":"2","cursor":"0","progress":None},
             "eof":end==3,"log_status":"complete" if end==3 else "live"})
 
     install(page,[job],lambda r,j:r.fulfill(status=503,json={"error":"STREAM_LIMIT"}),polling=polling)
@@ -309,7 +314,7 @@ def test_completed_backlog_switches_from_open_stream_to_page_reads(jobs_console,
         cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
         return route.fulfill(json={"cursor":"1","next_cursor":"2","proven_offset":"2",
             "records":[{"type":"line","from":"1","to":"2","text":"line\n"}],
-            "state":dict(job,state_version="2"),"progress":{"generation":"2","cursor":"2","progress":None},
+            "state":dict(job,state="succeeded",state_version="2"),"progress":{"generation":"2","cursor":"2","progress":None},
             "eof":True,"log_status":"complete"})
 
     install(page,[job],lambda r,j:r.abort(),polling=polling)
@@ -320,5 +325,65 @@ def test_completed_backlog_switches_from_open_stream_to_page_reads(jobs_console,
         assert cursors == ["1"]
         assert page.evaluate("window.backlogCancelled === true")
         assert page.locator(".log-tail").text_content() == "line\nline\n"
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("initial_running", [False, True])
+def test_stream_closes_after_final_display_and_terminal_lifecycle(jobs_console, browser, initial_running):
+    """Keep SSE open at EOF: only a rendered final batch and terminal state may cancel it."""
+    session, rows = jobs_console
+    job = rows[-1]
+    context = browser.new_context()
+    page = context.new_page()
+    wire = line("finished\n",0,1)+metadata(job,1,state="running" if initial_running else "succeeded")
+    page.add_init_script("""(() => {
+        const original=window.fetch;
+        window.fetch=(path,options)=>String(path).endsWith('/stream') ? Promise.resolve(new Response(
+            new ReadableStream({start(c){window.fixtureStream=c;c.enqueue(new TextEncoder().encode(%s));},
+                                cancel(){window.finishedCancelled=true;}}),
+            {headers:{'Content-Type':'text/event-stream'}})) : original(path,options);
+    })();""" % json.dumps(wire))
+    install(page,[job],lambda r,j:r.abort())
+    try:
+        page.goto(_login_url(session))
+        page.locator("#job-rows button").click()
+        if initial_running:
+            sync_api.expect(page.get_by_text("Log complete; waiting for job status.",exact=True)).to_be_visible()
+            assert page.evaluate("window.finishedCancelled !== true")
+            final = metadata(job,1,version=3)
+            page.evaluate("wire=>window.fixtureStream.enqueue(new TextEncoder().encode(wire))",final)
+        sync_api.expect(page.get_by_text("Log complete.",exact=True)).to_be_visible()
+        page.wait_for_function("window.finishedCancelled === true",timeout=5000)
+        assert page.locator(".log-tail").text_content() == "finished\n"
+        assert page.evaluate("JSON.parse(sessionStorage.getItem('cbz-console-log-tail')).cursor") == "1"
+    finally:
+        context.close()
+
+
+def test_polling_log_eof_keeps_observing_until_job_finalizes(jobs_console, browser):
+    """Producer EOF precedes its receipt; polling must still render the later terminal state."""
+    session, rows = jobs_console
+    job = rows[-1]
+    context = browser.new_context()
+    page = context.new_page()
+    cursors = []
+
+    def polling(route, _):
+        cursors.append(parse_qs(urlsplit(route.request.url).query)["cursor"][0])
+        first = len(cursors)==1
+        return route.fulfill(json={"cursor":"0" if first else "1","next_cursor":"1","proven_offset":"1",
+            "records":[{"type":"line","from":"0","to":"1","text":"finished\n"}] if first else [],
+            "state":dict(job,state="running" if first else "succeeded",state_version="2" if first else "3"),
+            "progress":{"generation":"2","cursor":"1","progress":None},"eof":True,"log_status":"complete"})
+
+    install(page,[job],lambda r,j:r.fulfill(status=503,json={"error":"STREAM_LIMIT"}),polling=polling)
+    try:
+        page.goto(_login_url(session))
+        page.locator("#job-rows button").click()
+        sync_api.expect(page.locator("#job-facts")).to_contain_text("succeeded")
+        sync_api.expect(page.get_by_text("Log complete.",exact=True)).to_be_visible()
+        assert cursors == ["0","1"]
+        assert page.locator(".log-tail").text_content() == "finished\n"
     finally:
         context.close()
