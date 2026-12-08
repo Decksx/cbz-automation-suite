@@ -86,3 +86,39 @@ the stream-to-pages switch fail 2, 1 and 1 tests respectively; repository bytes
 remain untouched by those probes. A fresh broad run at the follow-up head is
 required. Manual accessibility and actual desktop maintenance launch remain
 unclaimed; fixture acceptance is not that production proof.
+
+## Successor lifecycle correction (2026-12-08)
+
+The saved correction to connector findings 4811511428 / 4811511430 is
+validated and committed: runtime 451a1c2, regression cases 7606109, protocol
+a29b4b8. Log EOF can precede lifecycle finalization. Polling therefore keeps
+observing at its idle cadence until terminal state; SSE explicitly flushes
+and cancels its reader once both terminal state and log completion settle.
+Existing fixtures now report terminal state where their completed-log claims
+require it, rather than modelling a permanently running completed fixture.
+
+Narrow installed-Edge run: 11 passed / 74.55s, including three added cases
+(two stream completion orderings and polling EOF before finalization).
+Four isolated browser-asset mutants fail their intended witnesses without
+changing repository bytes:
+
+| Guard removed | Failed witnesses |
+|---|---|
+| terminal stream closure | both stream completion cases (2) |
+| terminal-state requirement | initially running stream (1) |
+| lifecycle polling after EOF | polling finalization case (1) |
+| render/commit before stream cancellation | initially terminal stream (1) |
+
+Full suite at the correction source (a29b4b8): 7,719 passed / 11 skipped /
+2 failed in 649.55s. The two native server-lifetime cases are explicitly
+deselected: they can attempt Job Object breakaway, prohibited in this session.
+One failure is the previously reproduced Playwright 1.48 browser-defaults
+assertion (CI pins 1.65.1). The other is PermissionError reading the native
+crash fixture's owner-ready file at the receipt handshake. This qualified
+result is not all-green; narrow candidate/base checks are being recorded
+separately. No native recovery source changed in this correction.
+
+M5 #226 has meanwhile merged as b083989, with verified tree parity to
+approved 20834c2. Integration and fresh combined-page validation follow this
+checkpoint. Manual accessibility and actual detached maintenance acceptance
+remain unclaimed. No production operation or Job Object escape occurred.
