@@ -31,7 +31,12 @@ at a 1.5s idle cadence. Advancing pages drain an existing backlog immediately;
 no-progress pages still wait. A completed source with unread saved bytes also
 switches from the live stream to paged catch-up, preserving its displayed
 checkpoint rather than waiting through the shared reader's live cadence.
-A complete EOF ends observation. A 401/SESSION_EXPIRED asks
+Log EOF alone does not end lifecycle observation: it can precede receipt
+publication and finalization. Both transports stop only once a terminal
+job has a complete log (or no observed log). The stream renders and commits
+its final batch before cancelling the reader; polling keeps the 1.5s idle
+cadence while waiting for terminal state after EOF. Uncertain jobs remain
+observed until an operator resolves them. A 401/SESSION_EXPIRED asks
 the operator to relaunch and affects no job. A missing job or invalid cursor
 ends this observation; other evidence failures remain visible while retrying.
 
