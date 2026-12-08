@@ -14,9 +14,10 @@
       <p class="brand">CBZ Console</p>
       <ul>
         <li><a href="/" aria-current="page">Dashboard</a></li>
+        <li><a href="#tools-heading">Run a tool</a></li>
         <li><a href="#jobs-heading">Jobs</a></li>
       </ul>
-      <p class="nav-note">Tool controls and plan review are coming next.</p>
+      <p class="nav-note">Plan review is coming next.</p>
     </nav>
     <main id="main" tabindex="-1">
       <header class="topbar">
@@ -24,6 +25,33 @@
         <span id="who" class="pill">Connecting…</span>
       </header>
       <p id="notice" class="notice" role="alert" hidden></p>
+      <section id="tools" class="card" aria-labelledby="tools-heading" aria-busy="false">
+        <h2 id="tools-heading">Run a tool</h2>
+        <p id="tools-status" class="hint" role="status">Sign in to load the tools.</p>
+        <p id="tools-notice" class="notice" role="alert" hidden></p>
+        <div id="tool-pick-row" class="field" hidden>
+          <label for="tool-pick">Tool</label>
+          <select id="tool-pick"></select>
+        </div>
+        <form id="tool-form" novalidate hidden>
+          <h3 id="tool-title"></h3>
+          <p id="tool-description" class="hint"></p>
+          <div id="tool-fields"></div>
+          <div class="actions"><button id="tool-preview" type="submit">Preview command</button></div>
+        </form>
+        <section id="tool-preview-panel" aria-labelledby="tool-preview-heading" hidden>
+          <h3 id="tool-preview-heading" tabindex="-1">Preview</h3>
+          <p><span id="tool-mode" class="pill"></span></p>
+          <p class="hint">The exact command the console will run:</p>
+          <pre id="tool-command" class="command" tabindex="0" aria-label="Command to run"></pre>
+          <p id="tool-stop" class="hint"></p>
+          <div id="tool-confirm-row" class="field check" hidden>
+            <input type="checkbox" id="tool-confirm">
+            <label for="tool-confirm">I understand this normal run changes files in the library.</label>
+          </div>
+          <div class="actions"><button id="tool-run" type="button" disabled>Run</button></div>
+        </section>
+      </section>
       <section id="jobs" class="card" aria-labelledby="jobs-heading" aria-busy="false">
         <div class="jobs-toolbar">
           <h2 id="jobs-heading">Jobs</h2>
