@@ -122,3 +122,25 @@ M5 #226 has meanwhile merged as b083989, with verified tree parity to
 approved 20834c2. Integration and fresh combined-page validation follow this
 checkpoint. Manual accessibility and actual detached maintenance acceptance
 remain unclaimed. No production operation or Job Object escape occurred.
+
+## M5 integration checkpoint (2026-12-08)
+
+Merged verified M5 master b083989 without conflicts or rewriting the feature
+branch; integration commit b679059. Fresh combined checks: 33 passed / 127.10s
+(11 live-log browser cases, seven tools cases, 13 static checks, two independent
+M5-to-D4 probes). Both normal and unconfirmed intercepted admissions open the
+selected job and completed log. Removing only main.js's openJob callback fails
+both independent probes (2 failed / 21.37s); repository bytes remain untouched.
+
+The five native crash-handshake cases pass on both the correction candidate
+(24.68s) and unchanged b083989 master (7.61s). The earlier full-run readiness
+file PermissionError did not reproduce in either narrow run; this does not
+relabel the earlier full run as green or establish a baseline reproduction.
+
+At this checkpoint a fresh full suite over the integrated source is finishing.
+Its completion/failure receipt belongs on PR #225 and in maintained swarm
+context; the pre-integration 7,719/11/2 result above is not that fresh result.
+The integration leaves all runtime/test bytes equal to b679059, and subsequent
+changes in this checkpoint are documentation only. Exact-head peer review,
+CI and connector review still gate merge. Actual detached maintenance and
+manual accessibility remain rollout gates, with no live deployment claimed.
