@@ -212,6 +212,11 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
                                                       "message": "Something changed since the preview."}),
         lambda route: route.fulfill(status=202, json={"job_id": "01ADMITTED", "spawn": "unconfirmed"}),
         lambda route: route.abort(),
+        # #226 review P2: a 5xx can follow a committed admission (#224's missing
+        # 202 phrase did exactly that), so it must read as unknown, not refused.
+        lambda route: route.fulfill(status=500, json={"error": "INTERNAL", "message": "Internal error."}),
+        lambda route: route.fulfill(status=503, json={"error": "TOOL_UNAVAILABLE",
+                                                      "message": "Tools are unavailable right now."}),
         held.append,
     ]
     try:
@@ -238,6 +243,15 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
         expect(page.locator("#tool-preview-panel")).to_be_hidden()
         assert len(sent) == 3                                     # the failed request was not resent
 
+        for message in ("Internal error.", "Tools are unavailable right now."):
+            preview_and_run()
+            expect(page.locator("#tools-notice")).to_have_text(
+                f"The console reported an error ({message}), so the job may or may not have started. "
+                "Check Jobs before running again.")
+            expect(page.locator("#tools-status")).to_have_text("Job state unknown.")
+            expect(page.locator("#tool-preview-panel")).to_be_hidden()
+        assert len(sent) == 5
+
         preview_and_run()
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "true")
         expect(page.locator("#tool-run")).to_be_disabled()
@@ -255,7 +269,32 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
         held.pop().fulfill(status=202, json={"job_id": "01SLOW"})
         expect(page.locator("#tools-status")).to_have_text("Job 01SLOW started. It's open in Jobs below.")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "false")
-        assert len(sent) == 4
+        assert len(sent) == 6
+    finally:
+        page.context.close()
+
+
+def test_an_edit_during_a_pending_preview_discards_its_answer(console, browser):
+    """#226 review P3 (connector P2): settings stay editable while a preview is
+    pending, and the late answer for the old values must not offer Run."""
+    session, series = console
+    page = _page(browser, session)
+    held = []
+    try:
+        page.route("**/api/tools/maintenance/preview", lambda route: held.append(route))
+        page.fill("#tool-root", str(series))
+        page.click("#tool-preview")
+        expect(page.locator("#tools")).to_have_attribute("aria-busy", "true")
+        page.select_option("#tool-workers", "2")
+        page.unroute("**/api/tools/maintenance/preview")
+        held.pop().continue_()                                  # the real answer, for the old values
+        expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+        expect(page.locator("#tools-status")).to_have_text(
+            "Settings changed while previewing. Preview again before running.")
+        expect(page.locator("#tool-preview-panel")).to_be_hidden()
+        expect(page.locator("#tool-run")).to_be_disabled()
+        _preview(page)                                          # a fresh preview of what's on screen works
+        expect(page.locator("#tool-command")).to_contain_text("--workers 2")
     finally:
         page.context.close()
 
