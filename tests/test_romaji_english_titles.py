@@ -77,6 +77,10 @@ def test_a_short_subtitle_is_kept_because_it_tells_chapters_apart():
     "I'm Home and Welcome Back",
     "Gifu to Doukyou Suru ni Natta Shiawase na Shinkon Seikatsu o Okuro Hazu "
     "datta no ni Ch. 2 Now Living With My Father-In-Law",
+    # Character names followed by English: no particle, so the names are
+    # not a romaji title and nothing is a translation of anything.
+    "Uzumaki Naruto Haruno Sakura Hyuuga Hinata Uchiha Sasuke Hatake Kakashi "
+    "Fight Together in the Final Battle of the Great War",
     # All English.
     "The Little Brother Has Begun to Think That Taking Care of His "
     "Stepsister's Problems is His Responsibility",
