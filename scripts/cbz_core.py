@@ -104,6 +104,9 @@ __all__ = [
     "sanitize_without_markers",
     "series_base_name",
     "shorten_mixed_original_title",
+    "shorten_romaji_english_title",
+    "split_romaji_english_title",
+    "RomajiEnglishTitle",
     "translate_metadata_text",
     "translate_cjk_text",
     "update_comicinfo_xml",
@@ -445,6 +448,11 @@ class ParsedComicName:
     part: str | None = None
     original_title: str | None = None
     translated_title: str | None = None
+    #: The romaji main title of a long romaji + English name, for ComicInfo
+    #: <LocalizedSeries>; the name itself keeps the English main title.
+    localized_series: str | None = None
+    #: The full romaji + English name before shortening, for <Notes>.
+    romaji_english_original: str | None = None
 
 
 def parse_rules(raw: str) -> set[str]:
@@ -536,6 +544,230 @@ def shorten_mixed_original_title(text: str, max_length: int = 120) -> str:
 
     best = max(latin_parts, key=_latin_score)
     return best + _extract_num_suffix(parts, best)
+
+# ---------------------------------------------------------------------------
+# Romaji + English titles
+#
+# Doujin and manga uploads often carry the romanized Japanese title followed
+# by its English translation, each with its own ~subtitle~:
+#   "Ato no Matsuri ~Gakuensai no Jinx wa ...~ After the Festival ~The School
+#    Festival Jinx ...~ Part 1"
+# David's 2026-12-09 decision: the name keeps the English main title and the
+# numbering ("After the Festival Part 1"); the romaji main title goes to
+# ComicInfo <LocalizedSeries> and the full original into <Notes>.
+#
+# The split is a heuristic over word shapes, so it is deliberately
+# conservative: it only acts on long names, it needs Japanese particles on the
+# romaji side and English function words on the English side, and it refuses
+# any name whose chapter/volume token sits between the halves, because
+# "Series Ch. 5 Chapter Title" is a series plus a chapter name, not a
+# translation, and splitting it would scatter one series into many.
+# ---------------------------------------------------------------------------
+
+#: Names shorter than this are left alone: the problem is unwieldy names.
+ROMAJI_ENGLISH_MIN_LENGTH = 80
+
+# One romaji syllable. The optional doubled consonant is the small tsu
+# ("Nikki", "Natta", "Ecchi").
+_ROMAJI_SYLLABLE = (
+    r"(?:(?:kk|ss|tt|pp|cch|ssh|tch)?"
+    r"(?:sh|ch|ts|ky|gy|ny|hy|by|py|my|ry|sy|j|[kgsztdnhbpmyrwf])?[aeiou]|n)"
+)
+_ROMAJI_WORD_RE = re.compile(rf"^{_ROMAJI_SYLLABLE}+$", re.IGNORECASE)
+# A lower-case hyphen suffix stays with its word ("Koharu-chan",
+# "Father-in-law"); a capitalised one starts a new word, because uploaders
+# also use a bare hyphen between the halves ("...Ane no Mono-Big Sis...").
+_TITLE_WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+|-[a-z]+)*")
+# English words that happen to be spelled like romaji. They are neither
+# evidence for romaji nor against it.
+_ROMAJI_SHAPED_ENGLISH = frozenset("""
+    a i o e no to so go do be me we he she you on in an one none done gone some come came
+    made make take same time home name game sure cute hide ride side wide more
+    here mine fine nine tone bone zone nose rose use dude babe wake sake joke
+    woke hire fire wire pure cure tube mama papa woman women wife huge into
+    inside been here before anyone taken eaten awaken nature housewife
+    """.split())
+# Words that say nothing about the language either way, including Japanese
+# loanwords English titles use as they are ("A Doujinshi Artist...").
+_NEUTRAL_TITLE_WORDS = frozenset("""
+    x ch chap chapter vol volume ep episode part issue decensored uncensored
+    english digital colorized complete
+    doujin doujinshi senpai sensei otaku hentai manga anime ecchi
+    """.split())
+# Standalone Japanese particles: a romaji title nearly always has one.
+_ROMAJI_PARTICLES = frozenset("no wa ga o wo ni de to mo ka ya e".split())
+# English function words: an English title nearly always has one.
+_ENGLISH_FUNCTION_WORDS = frozenset("""
+    the of my her his their our your with and is in a an for who how when what
+    why from by at on that this into out up i i'm can't won't don't it's me you
+    """.split())
+# A separator right before the English half ("...Musubitsukeru~ After").
+_HALF_SEPARATOR_BEFORE_RE = re.compile(r"(?:[~\-–—|/:.!?)])\s*$")
+# The numbering and decensor words at the end, kept with whichever half wins.
+_TITLE_TAIL_RE = re.compile(
+    r"(?:\s+(?:[-,]\s*)?(?:"
+    r"(?:part|vol(?:ume)?|ch(?:ap(?:ter)?)?|ep(?:isode)?|act|#)\.?\s*\d[\d.\-+]*"
+    r"|\d+(?:\s*[-+]\s*\d+)?|decensored|uncensored))+\s*$",
+    re.IGNORECASE,
+)
+# A chapter/volume/part token anywhere in the title body.
+_BODY_NUMBER_TOKEN_RE = re.compile(
+    r"\b(?:ch(?:ap(?:ter)?)?|vol(?:ume)?|ep(?:isode)?|part|act)\b\.?\s*\d",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class RomajiEnglishTitle:
+    """A long name split into its romaji and English halves.
+
+    ``romaji`` and ``english`` are the halves with their own ``~subtitles~``;
+    ``romaji_main`` and ``english_main`` drop the subtitle. ``tail`` is the
+    numbering and decensor words that followed both halves (``"Part 1"``).
+    """
+
+    romaji: str
+    english: str
+    romaji_main: str
+    english_main: str
+    tail: str
+
+    @property
+    def short_name(self) -> str:
+        """The name the file and series get: the English main title + tail."""
+        return f"{self.english_main} {self.tail}".strip()
+
+
+def _title_word_kind(word: str) -> str:
+    """``R`` romaji-shaped, ``E`` English-shaped, ``N`` no evidence."""
+    if "-" in word:
+        kinds = {_title_word_kind(piece) for piece in word.split("-")}
+        return "E" if "E" in kinds else "R" if "R" in kinds else "N"
+    lowered = word.lower()
+    if len(lowered) < 2 or lowered in _NEUTRAL_TITLE_WORDS or lowered in _ROMAJI_SHAPED_ENGLISH:
+        return "N"
+    return "R" if _ROMAJI_WORD_RE.match(lowered) else "E"
+
+
+#: A ``~subtitle~`` longer than this is a tagline and is dropped from the
+#: name; a shorter one is kept, because it is often what tells a series'
+#: chapters apart ("~Seto Nagisa's Chapter~", "~Special Chapter~").
+ROMAJI_ENGLISH_MAX_KEPT_SUBTITLE = 40
+
+
+def _main_title(half: str) -> str:
+    """*half* without a long ``~subtitle~``; a half that is all subtitle keeps it."""
+    main, _, rest = half.partition("~")
+    main = main.strip(" -–—|/:,")
+    if not _LATIN_RE.search(main):
+        return half.strip(" ~-–—|/:,")
+    subtitle = rest.split("~", 1)[0].strip(" -–—|/:,")
+    if subtitle and len(subtitle) <= ROMAJI_ENGLISH_MAX_KEPT_SUBTITLE:
+        return f"{main} ~{subtitle}~"
+    return main
+
+
+def split_romaji_english_title(text: str) -> RomajiEnglishTitle | None:
+    """Split a long ``"<romaji> <English>"`` name, or ``None`` when unsure.
+
+    Returns ``None`` for names under :data:`ROMAJI_ENGLISH_MIN_LENGTH`, names
+    with native CJK script (``shorten_mixed_original_title`` owns those), and
+    any name where the evidence is not clear: too few romaji words before the
+    cut or English words after it, no particle on the romaji side, no English
+    function word on the English side, or a chapter/volume token inside the
+    body (a series plus a chapter title, which must not be split).
+
+    The cut is the word boundary that best separates romaji-shaped words
+    before it from English-shaped words after it. A word in the English half
+    that already appeared in the romaji half is a name ("Chika Fujiwara") and
+    counts for neither side, and such names directly before the cut are moved
+    into the English half, where the translation uses them.
+    """
+    if len(text) < ROMAJI_ENGLISH_MIN_LENGTH or _CJK_RE.search(text):
+        return None
+    tail_match = _TITLE_TAIL_RE.search(text)
+    body = text[: tail_match.start()] if tail_match else text
+    tail = text[tail_match.start():].strip(" -,") if tail_match else ""
+    if _BODY_NUMBER_TOKEN_RE.search(body):
+        return None
+    words = list(_TITLE_WORD_RE.finditer(body))
+    if len(words) < 6:
+        return None
+    kinds = [_title_word_kind(m.group()) for m in words]
+
+    best: tuple[float, int] | None = None
+    for cut in range(2, len(words) - 2):
+        first = words[cut].group()
+        if not first[0].isupper() or first.lower() in _ROMAJI_PARTICLES:
+            continue
+        seen = {m.group().lower() for m in words[:cut]}
+        after = ["N" if m.group().lower() in seen else k
+                 for m, k in zip(words[cut:], kinds[cut:])]
+        before = kinds[:cut]
+        score = (before.count("R") + after.count("E")
+                 - 2 * before.count("E") - 2 * after.count("R"))
+        if _HALF_SEPARATOR_BEFORE_RE.search(body[: words[cut].start()]):
+            score += 1.5
+        # Breaks a tie in favour of a cut where an English sentence would
+        # start ("...Inran Bitch Datta | When I used hypnosis...").
+        if first.lower() in _ENGLISH_FUNCTION_WORDS:
+            score += 0.5
+        if best is None or score > best[0]:
+            best = (score, cut)
+    if best is None:
+        return None
+    cut = best[1]
+
+    seen = {m.group().lower() for m in words[:cut]}
+    before = [k for k in kinds[:cut] if k != "N"]
+    after = [k for m, k in zip(words[cut:], kinds[cut:])
+             if k != "N" and m.group().lower() not in seen]
+    if len(before) < 3 or len(after) < 3:
+        return None
+    if before.count("R") / len(before) < 0.8 or after.count("E") / len(after) < 0.75:
+        return None
+    if not any(m.group().lower() in _ROMAJI_PARTICLES for m in words[:cut]):
+        return None
+    if not any(m.group().lower() in _ENGLISH_FUNCTION_WORDS for m in words[cut:]):
+        return None
+
+    # Names right before the cut that the romaji half already used belong to
+    # the translation: "...Hanashi Chika Fujiwara Has a Very Bad Night".
+    earlier = [m.group().lower() for m in words]
+    while cut > 2 and words[cut - 1].group()[0].isupper() and (
+        words[cut - 1].group().lower() in earlier[: cut - 1]
+    ):
+        cut -= 1
+
+    romaji = body[: words[cut].start()]
+    english = body[words[cut].start():]
+    # A tilde opening the English subtitle belongs to the English half.
+    if romaji.rstrip().endswith("~") and romaji.count("~") % 2 == 1:
+        romaji = romaji.rstrip()[:-1]
+        english = "~" + english
+    romaji = romaji.strip(" -–—|/:,")
+    english = english.strip(" -–—|/:,")
+    english_main = _main_title(english)
+    if len(_TITLE_WORD_RE.findall(english_main)) < 2:
+        return None
+    return RomajiEnglishTitle(
+        romaji=romaji,
+        english=english,
+        romaji_main=_main_title(romaji),
+        english_main=english_main,
+        tail=tail,
+    )
+
+
+def shorten_romaji_english_title(text: str) -> str:
+    """*text* as its English main title and numbering, if it is a long pair.
+
+    ``"Ato no Matsuri ~...~ After the Festival ~...~ Part 1"`` ->
+    ``"After the Festival Part 1"``. Anything
+    :func:`split_romaji_english_title` is unsure about is returned unchanged.
+    """
+    split = split_romaji_english_title(text)
+    return split.short_name if split else text
 
 
 def _is_cjk_only(text: str) -> bool:
@@ -849,6 +1081,7 @@ def _sanitize_core(text: str, rules: set[str]) -> str:
 
     if "shorten_original_titles" in rules:
         text = shorten_mixed_original_title(text)
+        text = shorten_romaji_english_title(text)
 
     text = text.replace("_", " ")
 
@@ -2041,6 +2274,21 @@ def parse_comic_name(
                         stem = f"{english_stem} {span}".strip() or stem
                     translated_stem = stem
 
+    # A long romaji + English name is shortened to its English main title by
+    # sanitize(); the romaji main title and the full name are kept here for
+    # ComicInfo, so nothing the uploader wrote is lost (David, 2026-12-09).
+    localized_series: str | None = None
+    romaji_english_original: str | None = None
+    if "shorten_original_titles" in rules:
+        unshortened = rules - {"shorten_original_titles"}
+        for candidate in (raw_series, raw_stem):
+            full = sanitize(candidate, unshortened)
+            split = split_romaji_english_title(full)
+            if split is not None:
+                localized_series = split.romaji_main
+                romaji_english_original = full
+                break
+
     display = (
         # The group-free name: a known group's prefix must not decide it either.
         _display_stem(name, raw_stem, series, rules, translated_stem)
@@ -2063,6 +2311,8 @@ def parse_comic_name(
         part=part,
         original_title=original_title,
         translated_title=translated_title,
+        localized_series=localized_series,
+        romaji_english_original=romaji_english_original,
     )
 
 
@@ -2230,6 +2480,19 @@ def update_comicinfo_xml(
         if (volume_el.text or "").strip() != parsed.volume:
             volume_el.text = parsed.volume
             changed = True
+
+    # A shortened romaji + English name: the romaji main title is the
+    # series' localized name and the full original stays in <Notes>.
+    # Written before the Season/Episode/Part line, which build_sep_notes
+    # always moves to the end of <Notes>: the other order is rewritten on
+    # the next pass.
+    if parsed.localized_series:
+        localized_el = _ensure_child(root, "LocalizedSeries")
+        if (localized_el.text or "").strip() != parsed.localized_series:
+            localized_el.text = parsed.localized_series
+            changed = True
+    if parsed.romaji_english_original:
+        changed = _append_original_note(root, "Title", parsed.romaji_english_original) or changed
 
     # Season / Episode / Part have no native ComicInfo fields. Record any that
     # were detected as a single structured, idempotent line in <Notes>. Chapter
