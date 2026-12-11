@@ -23,6 +23,8 @@ _MESSAGES = {
     "JOB_UNCERTAIN": "A job's state is uncertain. Recheck it before starting another.",
     "PREVIEW_STALE": "Something changed since the preview. Preview again before running.",
     "CONFIRMATION_REQUIRED": "A normal (writing) run must be confirmed.",
+    "LAUNCH_ENVIRONMENT": ("This console was started from a restricted shell, so it can't launch jobs. "
+                           "Close it and start it again from the CBZ Console shortcut."),
 }
 
 
@@ -47,6 +49,11 @@ def _refusal(exc: JobRefused):
         return error_response(409, "INCOMPATIBLE", _MESSAGES["INCOMPATIBLE"])
     if code in ("JOB_UNCERTAIN", "PREVIEW_STALE", "CONFIRMATION_REQUIRED"):
         return error_response(409, code, _MESSAGES[code])
+    if code == "DETACHED_RUNNER_PARENT_IN_JOB":
+        # Supervisor.submit checks this before admission, so nothing was
+        # admitted: a 4xx keeps the page's "not started" reading honest, where
+        # the generic 503 told the operator a job might have started.
+        return error_response(409, "LAUNCH_ENVIRONMENT", _MESSAGES["LAUNCH_ENVIRONMENT"])
     log.warning("Tool request unavailable: %s", exc)
     return error_response(503, "TOOL_UNAVAILABLE", "Tools are unavailable right now. Try refreshing.")
 
