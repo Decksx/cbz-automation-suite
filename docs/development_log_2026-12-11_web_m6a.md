@@ -1,5 +1,69 @@
 # M6a bounded observation and status API, 2026-12-11
 
+## Review correction: full-snapshot environment dependency (2026-12-11)
+
+Claude's P1 on initial f6b6389 (#236 comment 7638210990) is confirmed: the
+five-key helper environment makes a full CIM snapshot exceed the five-second
+request budget. The initial N4 one-PID timings below remain valid for that
+restricted fixture, but did not establish full-snapshot performance.
+
+Codex isolates **SYSTEMDRIVE** as the required platform variable. With the
+same fixed script and native JOB_LIST launcher, the original environment takes
+**6.532s / 483 rows**. Adding only SYSTEMDRIVE gives **1.734s / 481 rows**.
+Adding identity/profile settings takes 6.828s, program/module-path settings
+6.078s, and COMSPEC, PATHEXT, NUMBER_OF_PROCESSORS, OS or
+PROCESSOR_ARCHITECTURE individually take 5.922-6.641s. All runs parse clear;
+process counts vary as the host changes. No environment values or raw command
+lines are printed. This isolates the variable, not PowerShell's internal
+reason for the delay.
+
+The helper now passes exactly SYSTEMROOT, SYSTEMDRIVE, WINDIR, TEMP, TMP and
+PATH when present, deriving missing SYSTEMDRIVE from the fixed Windows root.
+It does not inherit unrelated credentials/settings. The deterministic wiring
+witness asserts that exact allowlist and excludes a sentinel secret. Removing
+the SYSTEMDRIVE assignment fails the witness.
+
+The explicit, non-skipping real-host witness is
+`C:\Python311\python.exe -B tools/check_watcher_scan.py`. It invokes the real
+production collect_scan/_launch/environment for three full local process
+snapshots, reports bounded diagnostic metadata, and exits nonzero for unknown
+evidence or a missed default **3-second** target. Its target does not change
+the server's five-second deadline. Fresh final-source results on OfficePC:
+**1.859s, 1.422s, 1.391s**, 3/3 clear and below target. A complete observation
+using a temporary watch root and the real full native scan gives **1.422s**,
+state stopped, scan_ok true, cached false. No live library/watch root is used.
+This host measurement does not guarantee scheduler/visibility/latency on
+another host; legitimate deadline or permission failures still return unknown.
+
+Nit resolved too: helper row/command/byte limits use fixed exit codes mapped
+to scan_row_limit, scan_command_line_limit and snapshot_too_large. Unreadable
+candidate commands remain null so the parser returns
+candidate_command_line_unavailable. Deadline expiry is observation_timeout;
+other failures remain path-free scan_failed. Actual contained PowerShell
+fixture enumerators verify all four reasons (0.656 / 0.625 / 1.766 / 0.796s),
+without querying real process data for those failure fixtures.
+
+Fresh focused regression: **318 passed / 8.27s**. **16/16 process-local guard
+mutants caught**, including the new SYSTEMDRIVE and helper-reason guards;
+the original fourteen are rerun against the changed source. No full local
+suite or unchanged-head CI retry. Fresh exact-head independent review,
+connector and both CI events remain required.
+
+Shutdown retention is now explicit as an operator-visible limitation in the
+contract: a permanently stuck native/root cleanup can keep shutdown and the
+console lock waiting indefinitely; the operator may have to end that console
+process before restarting it. This follows the existing retain-until-actual-exit
+policy; it does not claim cancellation or automatically terminate the console.
+The kernel's private kill-on-close job remains the helper crash boundary.
+
+PID 51052 is identified as David's live desktop console, not a Codex test
+orphan: it starts at 22:59Z without the test fixture's --port 0, listens on
+127.0.0.1:54292, and the deployed session metadata names that same PID/port.
+A dead launcher parent is normal for this detached desktop server. Codex read
+only PID/port metadata, printed no secret, and did not stop or alter it (hive
+#7850). That live server remains deployed master 4bf0cf9, not this candidate.
+
+
 Codex owns the backend and Claude independently reviews. Source base is verified
 master **4bf0cf946b173c624f73e8b312aebb97ec1dd9ad** (#231), tree
 **8c49b1fcefe6013f8784e9d0f872c4d2531921d1**, identical to approved fb5a33e.
