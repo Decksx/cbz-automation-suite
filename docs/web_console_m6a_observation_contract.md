@@ -84,6 +84,16 @@ Dynamic imports, renamed executables/scripts and wrappers outside these named
 legacy forms are outside this detection contract; observation remains
 diagnostic and cannot grant writing admission.
 
+The normalized snapshot may carry CIM parent PID evidence. A definite `py.exe`
+launcher plus exactly one definite direct `python.exe`/`pythonw.exe` child with
+the same execution mode and target count as one logical watcher, displaying
+the child PID. Missing ancestry, multiple children, distinct targets or a
+two-process ancestry cycle retain ambiguity. This is diagnostic coalescing;
+it cannot remove the last definite match, establish console ownership or
+authorize control. A Python-to-Python venv redirector pair has not been
+measured on this host and is deliberately not collapsed: its fixture remains
+`unverified`/ambiguous until a separate measured rule is reviewed.
+
 Initial bounds, for review:
 
 - One observation has a 5-second monotonic deadline, including identity, mutex
