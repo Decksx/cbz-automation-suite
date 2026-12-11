@@ -133,3 +133,35 @@ def test_a_root_removed_from_paths_refuses_the_claim(tmp_path, library):
     edited = registry_for(config(tmp_path, "b.toml", elsewhere))
     with pytest.raises(JobRefused, match="PATH_OUTSIDE_ROOTS:library"):
         runner_reconstruct(command, edited.reconstruct)
+
+
+def test_inside_a_job_object_a_real_run_is_refused_before_admission(tmp_path):
+    """The complement of test_m4c_acceptance (which skips here): where a detached
+    runner can't be born, the real server and supervisor answer /runs with 409
+    LAUNCH_ENVIRONMENT and admit nothing. Until 2026-12-11 this was a generic 503,
+    which the tool page must read as "the job may have started"."""
+    from comic_automation.web import state_dir as sd
+    from comic_automation.web.jobs.supervisor import parent_job_membership
+    from web_support import LABEL, PORT, call, login, post_headers, private_dir
+    if not parent_job_membership():
+        pytest.skip("only meaningful inside an inheriting Job Object; outside it, run test_m4c_acceptance")
+    library = tmp_path / "Library"
+    (library / "Series").mkdir(parents=True)
+    home = private_dir(tmp_path / "state", config=f"[paths]\nlibrary = ['{library}']\n")
+    state = sd.open_state_dir(home, environ={})
+    http, app = server.build_server(state, 0)
+    # The in-process client speaks to web_support's fixed host; a real server
+    # has an ephemeral port and a fresh browser label. Requests never use the socket.
+    app.port, app.origin_label = PORT, LABEL
+    try:
+        auth, csrf = login(app)
+        params = {"root": str(library / "Series")}
+        pv = call(app, "POST", "/api/tools/maintenance/preview", headers=post_headers(auth, csrf), body={"params": params})
+        assert pv.status == 200, pv.body
+        run = call(app, "POST", "/api/tools/maintenance/runs", headers=post_headers(auth, csrf),
+                   body={"params": params, "seal_digest": pv.json["seal_digest"], "confirm_normal_run": False})
+        assert (run.status, run.json["error"]) == (409, "LAUNCH_ENVIRONMENT"), run.body
+        assert call(app, "GET", "/api/jobs", headers=auth).json["jobs"] == []
+    finally:
+        http.server_close()
+        state.close()
