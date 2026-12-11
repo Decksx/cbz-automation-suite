@@ -49,16 +49,47 @@ they are not absence or permission to try another backend.
 ## Bounded legacy-process evidence
 
 Use a bounded CIM Win32_Process snapshot to detect the module/script forms
-named in design section 6, including pre-M1 watchers. Parse evidence as data;
-never execute a command line. Suspicious/lookalike matches cannot establish
-absence. Ambiguous matches or unavailable candidate command lines remain
-`unknown`/`unverified`, not an empty successful result.
+below, including pre-M1 watchers. Parse evidence as data; never execute a
+command line. Compare image names case-insensitively by their exact basename.
+Only `python.exe`, `pythonw.exe` and `py.exe` are candidate images. An unreadable
+command line for one of these candidates makes the scan incomplete (`unknown`).
+An unreadable command line on any other image is irrelevant; it must not poison
+the scan. An unreadable image name or malformed row is incomplete evidence.
+
+Tokenize candidate command lines with Windows `CommandLineToArgvW` semantics,
+including quoting/backslash handling. Determine the interpreter execution
+position, rather than searching a raw string for a substring. Recognize Python
+no-value switches and value-taking `-W`, `-X` switches before execution, and
+`py.exe` version selectors; unrecognized interpreter syntax is incomplete
+evidence, never a definite match or proof of absence. `-c`, `-m`, the script
+argument and `--` end interpreter-option parsing according to their normal
+roles. Text after `-c` is code data, not a script argument.
+
+| Candidate evidence | Classification |
+|---|---|
+| Execution mode `-m` with its module argument exactly `scripts.cbz_watcher` | Definite watcher |
+| Script execution argument whose Windows path basename is exactly `cbz_watcher.py` (case-insensitive) | Definite watcher |
+| A watcher marker in another token position, or a suffixed marker such as `cbz_watcher_old.py` or `scripts.cbz_watcher.old` | Suspicious; never proves absence |
+| Readable, supported command line with no definite or suspicious form | Not a watcher candidate |
+| Missing command line, failed tokenization, or unresolved execution position | Incomplete evidence; `unknown` |
+
+For suspicious matching, compare complete token basenames/module names against
+an anchored marker grammar: `cbz_watcher` or `scripts.cbz_watcher`, optionally
+followed by a suffix beginning with `.`, `_` or `-`. Thus `cbz_watcher_old.py`
+is suspicious, while `not_cbz_watcher.py` and a token containing prose about
+the watcher are not matches. A definite form wins over additional markers in
+that same process; otherwise a marker outside the execution position is only
+suspicious. Do not inspect substrings inside arbitrary code or argument text.
+Dynamic imports, renamed executables/scripts and wrappers outside these named
+legacy forms are outside this detection contract; observation remains
+diagnostic and cannot grant writing admission.
 
 Initial bounds, for review:
 
 - One observation has a 5-second monotonic deadline, including identity, mutex
   and scan work. A timed-out observation returns `unknown`.
-- At most one observation is in flight. A blocked call cannot accumulate new
+- Observation runs only on demand from `GET /api/watcher`; there is no
+  background polling thread. At most one observation is in flight. A blocked call cannot accumulate new
   workers; callers receive a recent completed display snapshot or `unknown`.
 - Cap a scan at 4,096 rows, 1 MiB of output and 8,192 characters per command
   line. Overflow, truncation, malformed output, partial visibility or a failed
@@ -120,7 +151,8 @@ reject unexpected input before observation. Other methods return 405 with
 `Allow: GET` after the existing security gates. In particular, mutation-method
 tests supply valid Origin/CSRF credentials to reach 405; missing credentials
 retain the earlier 401/403/421 responses. HEAD and OPTIONS gain no alternate
-observer path. The endpoint writes no stop request, state or configuration.
+observer path: both return 405 after the applicable security gates, without
+starting observation. The endpoint writes no stop request, state or configuration.
 
 No health-route, browser-card or admission-provider changes are bundled.
 
