@@ -32,6 +32,46 @@ def test_complete_output_requires_success_and_closes_all_resources():
     assert process.closed and not process.killed
 
 
+def test_launch_preserves_only_required_platform_environment(monkeypatch):
+    calls=[]
+    monkeypatch.setenv('SystemDrive','C:')
+    monkeypatch.setenv('EXAMPLE_API_SECRET','do-not-inherit')
+    def launch(*args,**kwargs):
+        calls.append((args,kwargs)); return 'owned-fixture'
+    monkeypatch.setattr(win32,'launch',launch)
+    assert w._launch()=='owned-fixture'
+    args,kwargs=calls[0]
+    assert kwargs['environment']['SYSTEMDRIVE']=='C:'
+    assert set(kwargs['environment']) <= {'SYSTEMROOT','SYSTEMDRIVE','WINDIR','TEMP','TMP','PATH'}
+    assert 'EXAMPLE_API_SECRET' not in kwargs['environment']
+    assert args[2][:2]==['-NoProfile','-NonInteractive']
+    assert args[2][-1]==w.CIM_SCRIPT
+
+
+def test_missing_systemdrive_is_derived_from_the_fixed_windows_root(monkeypatch):
+    monkeypatch.delenv('SystemDrive',raising=False)
+    monkeypatch.setenv('SystemRoot',r'C:\Windows')
+    calls=[]
+    monkeypatch.setattr(win32,'launch',lambda *a,**kw:calls.append(kw))
+    w._launch()
+    assert calls[0]['environment']['SYSTEMDRIVE']=='C:'
+
+
+@pytest.mark.parametrize('code,reason', [(41,'scan_row_limit'),(42,'scan_command_line_limit'),
+                                       (43,'snapshot_too_large'),(1,'scan_failed')])
+def test_helper_exit_reasons_are_fixed_and_path_free(code,reason):
+    process=Process(b'incomplete wire',code=code)
+    result=w.collect_scan(time.monotonic()+1,threading.Event(),launch=lambda:process)
+    assert result.kind=='unknown' and result.reason==reason and process.closed
+
+
+def test_unreadable_candidate_uses_the_parsers_specific_reason():
+    wire=json.dumps({'complete':True,'rows':[{'pid':7,'image':'python.exe','command_line':None}]}).encode()
+    process=Process(wire)
+    result=w.collect_scan(time.monotonic()+1,threading.Event(),launch=lambda:process)
+    assert result.reason=='candidate_command_line_unavailable'
+
+
 @pytest.mark.parametrize('data,code', [(b'{',0),(b'{"complete":false,"rows":[]}',0),
                                       (b'{"complete":true,"rows":[]}',1)])
 def test_incomplete_malformed_or_failed_collection_is_unknown(data, code):
@@ -43,13 +83,15 @@ def test_incomplete_malformed_or_failed_collection_is_unknown(data, code):
 def test_overflow_is_capped_and_terminates_only_the_owned_helper():
     process = Process(b'x'*(w.MAX_BYTES+4096), active=1, code=None)
     result = w.collect_scan(time.monotonic()+1, threading.Event(), launch=lambda: process)
-    assert result.kind == 'unknown' and process.killed and process.closed
+    assert result.kind == 'unknown' and result.reason=='snapshot_too_large'
+    assert process.killed and process.closed
 
 
 def test_timeout_with_descendants_kills_and_reaps_before_close():
     process = Process(active=1, code=0)
     result = w.collect_scan(time.monotonic()+.03, threading.Event(), launch=lambda: process)
-    assert result.kind == 'unknown' and process.killed and process.closed
+    assert result.kind == 'unknown' and result.reason=='observation_timeout'
+    assert process.killed and process.closed
 
 
 def test_timed_out_owned_job_is_terminated_before_natural_exit():
