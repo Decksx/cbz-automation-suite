@@ -103,6 +103,7 @@ Path-policy refusals gain the parameter's `key`. `PathRefused` carries it from
 | `PREVIEW_STALE`, `CONFIRMATION_REQUIRED` | 409 with that code |
 | `UNKNOWN_TOOL` | 404 |
 | path, parameter or `INVALID_REQUEST` refusals | 422 with `errors` |
+| `DETACHED_RUNNER_PARENT_IN_JOB` | 409 `LAUNCH_ENVIRONMENT`: the console was started inside a Job Object and can't birth a detached runner. `Supervisor.submit` refuses before admission, so a 4xx is accurate (added 2026-12-11; it was the generic 503 until then) |
 | `SUPERVISOR_NOT_READY` | 503 |
 | `SpawnUnconfirmed` | 202 `{job_id, spawn: "unconfirmed"}`; the job is admitted and reconciliation owns it, so the UI opens its job page rather than offering a retry |
 
