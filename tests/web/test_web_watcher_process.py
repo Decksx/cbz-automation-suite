@@ -101,6 +101,9 @@ def test_non_candidate_unreadable_command_lines_are_irrelevant(image):
     (b"\xff", "snapshot_invalid"), (b'{"complete":true,"rows":[', "snapshot_invalid"),
     (b'{"complete":true,"rows":[],"rows":[]}', "snapshot_invalid"),
     (b'{"complete":true,"rows":NaN}', "snapshot_invalid"),
+    (b'{"complete":true,"rows":[{"pid":12,"image":"other.exe","command_line":NaN}]}', "snapshot_invalid"),
+    (b'{"complete":true,"rows":[{"pid":12,"image":"other.exe","command_line":Infinity}]}', "snapshot_invalid"),
+    (b'{"complete":true,"rows":[{"pid":12,"image":"other.exe","command_line":-Infinity}]}', "snapshot_invalid"),
     (b'{"complete":true,"rows":null}', "snapshot_invalid"),
     (b'{"complete":1,"rows":[]}', "snapshot_incomplete"),
     (wire(complete=False), "snapshot_incomplete"),
@@ -155,6 +158,72 @@ def test_multiple_or_mixed_matches_do_not_guess_a_pid():
     assert w.parse_snapshot(wire([row(), row(pid=13)]), tokenize=definite) == w.ScanEvidence("suspicious", reason="scan_ambiguous")
     forms = iter([["python.exe", "cbz_watcher.py"], ["python.exe", "cbz_watcher_old.py"]])
     assert w.parse_snapshot(wire([row(), row(pid=13)]), tokenize=lambda command: next(forms)).pid is None
+
+
+def launcher_pair(parent="py.exe", child="python.exe", ppid=12):
+    return [dict(row(command_line="parent", image=parent), ppid=1),
+            dict(row(pid=13, command_line="child", image=child), ppid=ppid)]
+
+
+@pytest.mark.parametrize("child", ["python.exe", "pythonw.exe"])
+def test_py_launcher_and_matching_direct_child_are_one_logical_watcher(child):
+    forms = {"parent": ["py.exe", "-3", "-m", "scripts.cbz_watcher"],
+             "child": [child, "-m", "scripts.cbz_watcher"]}
+    result = w.parse_snapshot(wire(launcher_pair(child=child)), tokenize=forms.__getitem__)
+    assert result == w.ScanEvidence("definite", pid=13)
+
+
+@pytest.mark.parametrize("ppid", [None, 0, 99])
+def test_missing_or_other_ancestry_does_not_collapse_a_pair(ppid):
+    result = w.parse_snapshot(wire(launcher_pair(ppid=ppid)),
+                              tokenize=lambda command: ["python.exe", "cbz_watcher.py"])
+    assert result == w.ScanEvidence("suspicious", reason="scan_ambiguous")
+
+
+def test_a_matching_parent_cannot_hide_two_children_or_another_watcher():
+    rows = launcher_pair() + [dict(row(pid=14), ppid=12)]
+    tokenizer = lambda command: ["python.exe", "cbz_watcher.py"]
+    assert w.parse_snapshot(wire(rows), tokenize=tokenizer).kind == "suspicious"
+    rows[-1]["ppid"] = 99
+    assert w.parse_snapshot(wire(rows), tokenize=tokenizer).kind == "suspicious"
+
+
+def test_distinct_execution_targets_are_not_collapsed():
+    forms = {"parent": ["py.exe", r"C:\first\cbz_watcher.py"],
+             "child": ["python.exe", r"C:\other\cbz_watcher.py"]}
+    assert w.parse_snapshot(wire(launcher_pair()), tokenize=forms.__getitem__).kind == "suspicious"
+
+
+def test_distinct_execution_modes_are_not_collapsed():
+    forms = {"parent": ["py.exe", "-m", "scripts.cbz_watcher"],
+             "child": ["python.exe", "cbz_watcher.py"]}
+    assert w.parse_snapshot(wire(launcher_pair()), tokenize=forms.__getitem__).kind == "suspicious"
+
+
+def test_a_py_child_is_not_the_measured_python_interpreter_pair():
+    result = w.parse_snapshot(wire(launcher_pair(child="py.exe")),
+                              tokenize=lambda command: ["python.exe", "cbz_watcher.py"])
+    assert result.kind == "suspicious"
+
+
+def test_unmeasured_python_redirector_pair_remains_ambiguous():
+    # Venv redirectors have not been measured on this host; do not generalize
+    # the measured py.exe rule into adopting arbitrary Python parent/child pairs.
+    result = w.parse_snapshot(wire(launcher_pair(parent="python.exe")),
+                              tokenize=lambda command: ["python.exe", "cbz_watcher.py"])
+    assert result == w.ScanEvidence("suspicious", reason="scan_ambiguous")
+
+
+@pytest.mark.parametrize("ppid", [True, -1, 2**32, "12", 13])
+def test_unprovable_or_self_parent_identity_is_unknown(ppid):
+    assert w.parse_snapshot(wire(launcher_pair(ppid=ppid))).kind == "unknown"
+
+
+def test_cyclic_ancestry_does_not_collapse_a_pair():
+    rows = launcher_pair()
+    rows[0]["ppid"] = 13
+    result = w.parse_snapshot(wire(rows), tokenize=lambda command: ["python.exe", "cbz_watcher.py"])
+    assert result.kind == "suspicious"
 
 
 @pytest.mark.parametrize("command", ["", "  ", "private\0path"])
