@@ -2495,7 +2495,14 @@ def update_comicinfo_xml(
     # the next pass.
     if parsed.localized_series:
         localized_el = _ensure_child(root, "LocalizedSeries")
-        if (localized_el.text or "").strip() != parsed.localized_series:
+        existing_localized = (localized_el.text or "").strip()
+        if existing_localized != parsed.localized_series:
+            # A distinct incoming value (e.g. native script) is source
+            # metadata: keep it in <Notes> before the romaji replaces it,
+            # whether or not a translation backend is available. Our own
+            # romaji on a later pass matches, so nothing is added then.
+            if existing_localized:
+                _append_original_note(root, "LocalizedSeries", existing_localized)
             localized_el.text = parsed.localized_series
             changed = True
     if parsed.romaji_english_original:
