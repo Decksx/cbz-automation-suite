@@ -1,6 +1,6 @@
 # M6a: read-only watcher observation contract
 
-Proposed for exact-head review before implementation. Basis: comic master
+Accepted contract #228, with implementation checkpoints below. Basis: comic master
 `6db693c40e50e244f1ba365a40df53abeac2b092`, design sections 6 and 14,
 `watcher_single_instance.md`, `watcher_graceful_stop.md`, and the M4c contract.
 Codex leads; Claude independently reviews. The split is agreed in hive #7628.
@@ -166,6 +166,63 @@ starting observation. The endpoint writes no stop request, state or configuratio
 
 No health-route, browser-card or admission-provider changes are bundled.
 
+
+## Verbatim display DTO (2026-12-11 interface checkpoint)
+
+Agreed in #228 comment 7637006938. GET returns a direct object with exactly
+these 12 keys, all present. The separate read-only card PR #235 can develop
+against stubs in parallel; it merges after the route. It adds no controls.
+
+| Key | JSON value |
+|---|---|
+| `state` | `running`, `unverified`, `stopped`, `unknown` |
+| `owner` | `console`, `external`, `unverified`, `none` |
+| `pid` | positive integer or null |
+| `job_id` | string or null (M6a native observation returns null) |
+| `display_command` | null in M6a |
+| `identity_key` | validated Global M1 mutex name or null, never a path |
+| `scan_ok` | boolean |
+| `observed_at` | completed observation's original UTC RFC3339 timestamp, or null |
+| `observed_via` | array selected from `watch_root`, `mutex`, `cim`; empty if unavailable |
+| `cached` | boolean; true only when reusing a completed observation |
+| `age_ms` | nonnegative monotonic age of that observation, or null when unavailable |
+| `reason` | fixed path-free diagnostic code or null |
+
+Synthetic unknown has null timestamp/age/identity/PID, an empty provenance
+array, scan_ok false and cached false. Completed failed observations can carry
+a timestamp and be cached honestly. A cached result keeps its original time;
+it never becomes an admission capability. No trusted console ownership source
+is supplied in this native-only slice: definite candidates are external.
+
+## Bounded implementation and N4 evidence (2026-12-11)
+
+The observer starts one on-demand worker, not a polling loop. Root source read,
+physical stat, non-owning mutex probe, process collection and final root recheck
+all execute in that worker. A request waits at most five seconds; concurrent
+requests use recent cache or return unknown immediately. Expired results cannot
+publish. A root/native operation that does not return retains that single slot;
+repeated refresh cannot accumulate workers. Shutdown keeps the console guard
+until actual worker cleanup settles. No thread is declared cancelled by a
+request timeout.
+
+The CIM helper uses the existing JOB_LIST/HANDLE_LIST native primitive and a
+private kill-on-close job, with no detach/breakaway or assign-after-birth
+fallback. The fixed PowerShell command streams bounded normalized rows; only
+Python candidates include command lines. Parent capture retains at most 1 MiB.
+On overflow, deadline or cancellation it terminates only this owned helper's
+job, proves job zero/root exit and pipe EOF, then closes its handles. Unsettled
+native/pipe cleanup retains the worker slot and returns unknown to HTTP. All
+other console spawns use close_fds; no broad-inheritance spawn is added while
+the helper's restricted native handles are temporarily inheritable.
+
+N4 remeasurement on OfficePC, 2026-12-11, Python 3.11, inside the inherited Job
+Object: three fresh contained PowerShell/CIM queries restricted to the fixture
+Python PID completed in **1.750, 1.219 and 1.687 seconds**, including birth,
+collection, parse and cleanup. All three parsed clear. This is one-PID cold
+process feasibility, not a whole-machine latency guarantee. Full enumeration
+can exceed the five-second budget and must honestly return unknown. No live
+watcher or library root was scanned for this measurement.
+
 ## Required witnesses and review evidence
 
 Use temporary roots and contained fixture processes. Inject process snapshots
@@ -192,7 +249,9 @@ production library. No out-of-job fixture process is permitted.
   handle cleanup, incomplete scans, stale-cache authority, ownership identity
   and route access. Bind review and CI to each exact candidate.
 
-Next is contract review, then the M6a backend PR. Start/schema/card and owned
-graceful stop follow separately. The terminate fallback requires its own
+Root/mutex evidence (#230) and process parsing (#231) are merged. The bounded
+backend/GET route is the next source PR; the read-only card (#235) develops
+in parallel and merges after the route. Start/schema and owned graceful stop
+follow separately. The terminate fallback requires its own
 watcher interrupt/recovery witnesses before it can be enabled. None of this
 claims manual accessibility, detached maintenance acceptance or deployment.
