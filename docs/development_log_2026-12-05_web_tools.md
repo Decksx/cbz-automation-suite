@@ -90,6 +90,12 @@ wiring in `index.html`, `main.js` and `console.css`.
   the compatibility check, and `tool_routes` maps any unknown refusal to 503.
   This change doesn't alter that mapping, because that's an API contract
   change (M4c §3). A specific message is a candidate follow-up.
+  **[RESOLVED 2026-12-11]** It now maps to 409 `LAUNCH_ENVIRONMENT`, with a
+  message saying to restart the console from its shortcut, and the M4c §3
+  table records it. That follow-up also found that `test_m4c_acceptance.py`
+  could never sign in to a real `build_server` app (wrong host and port), so
+  it would have failed on the operator's desktop for a harness reason. That's
+  fixed too.
 - Writing runs are refused `INCOMPATIBLE` until the watcher probe lands (M6).
   The page shows the server's message.
 - No folder browser yet: `path` parameters are typed. The server checks them

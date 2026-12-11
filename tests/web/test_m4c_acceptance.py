@@ -14,7 +14,7 @@ import pytest
 from comic_automation.web import server
 from comic_automation.web import state_dir as sd
 from comic_automation.web.jobs.supervisor import parent_job_membership
-from web_support import call, login, post_headers, private_dir
+from web_support import LABEL, PORT, call, login, post_headers, private_dir
 
 pytestmark = [
     pytest.mark.skipif(os.name != "nt", reason="Windows launch semantics"),
@@ -29,6 +29,11 @@ def test_a_real_maintenance_dry_run_runs_to_succeeded(tmp_path):
     home = private_dir(tmp_path / "state", config=f"[paths]\nlibrary = ['{library}']\n")
     state = sd.open_state_dir(home, environ={})
     http, app = server.build_server(state, 0)
+    # web_support's in-process client uses a fixed host; a real server has an
+    # ephemeral port and a fresh browser label, so without this the sign-in is
+    # refused (found 2026-12-11: this test had never run, as it skips in every
+    # Job Object). Requests go straight to the WSGI app, never the socket.
+    app.port, app.origin_label = PORT, LABEL
     try:
         auth, csrf = login(app)
         params = {"root": str(library / "Series")}
