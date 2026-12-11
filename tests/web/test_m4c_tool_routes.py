@@ -191,6 +191,9 @@ def test_preview_places_a_path_refusal_beside_its_field(web, tmp_path):
     (JobRefused("JOB_UNCERTAIN"), 409, "JOB_UNCERTAIN"),
     (JobRefused("PREVIEW_STALE"), 409, "PREVIEW_STALE"),
     (JobRefused("CONFIRMATION_REQUIRED"), 409, "CONFIRMATION_REQUIRED"),
+    # Refused before admission (Supervisor.submit), so it must not be a 5xx,
+    # which the tool page reads as "the job may have started".
+    (JobRefused("DETACHED_RUNNER_PARENT_IN_JOB"), 409, "LAUNCH_ENVIRONMENT"),
     (JobRefused("SUPERVISOR_NOT_READY"), 503, "TOOL_UNAVAILABLE"),
 ])
 def test_run_refusals_map_to_public_codes(web, library, refusal, status, public):
