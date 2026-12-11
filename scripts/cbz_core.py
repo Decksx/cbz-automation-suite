@@ -2349,9 +2349,11 @@ def _append_original_note(root: ET.Element, field: str, original: str) -> bool:
     return True
 
 
-def _translate_comicinfo_fields(root: ET.Element) -> bool:
+def _translate_comicinfo_fields(root: ET.Element, skip: frozenset[str] = frozenset()) -> bool:
     changed = False
     for field in _TRANSLATABLE_COMICINFO_FIELDS:
+        if field in skip:
+            continue
         element = root.find(field)
         if element is None or not (element.text or "").strip():
             continue
@@ -2424,7 +2426,12 @@ def update_comicinfo_xml(
     # Translate existing user/source metadata before applying normalized values.
     # English or mixed English/original values are preserved by the eligibility
     # checks in translate_metadata_text().
-    changed = _translate_comicinfo_fields(root) or changed
+    # A field the parser writes below is not translated first: the romaji
+    # LocalizedSeries is deliberately untranslated, and translating it only
+    # to restore it again reported a change and left an "Original
+    # LocalizedSeries" note on every pass the backend read it as Japanese.
+    owned = frozenset({"LocalizedSeries"}) if parsed.localized_series else frozenset()
+    changed = _translate_comicinfo_fields(root, owned) or changed
 
     title_el = _ensure_child(root, "Title")
     series_el = _ensure_child(root, "Series")
