@@ -102,6 +102,9 @@ class _Server(ThreadingMixIn, WSGIServer):
         A bounded shutdown failure retains the process/guard until actual work
         exits. It never cancels storage or closes a detached runner's handles.
         """
+        observer = getattr(getattr(self, "application", None), "watcher", None)
+        if observer is not None and not observer.close():
+            observer.wait_closed()
         if self.supervisor is not None:
             if not self.supervisor.close():
                 log.warning("Console shutdown unsettled; retaining ownership until service work exits")
@@ -188,6 +191,8 @@ def build_server(state: StateDir, port: int | None = None) -> tuple[_Server, Con
             raise StateDirRefused(f"Tool schemas are invalid: {exc}") from None
         server.supervisor = Supervisor(state, verifier=registry.verify_admission,
                                        watcher_observation=watcher_unknown, outcome_mapper=exit_code_outcome)
+        from .watcher_observer import WatcherObserver
+        app.watcher = WatcherObserver()
         app.jobs = server.supervisor
         app.tools = registry
         # A session file is a readiness capability. Never publish it before

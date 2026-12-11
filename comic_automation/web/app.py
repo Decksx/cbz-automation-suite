@@ -233,6 +233,11 @@ class ConsoleApp:
         except RequestRefused as refused:
             return error_response(refused.status, refused.code, refused.message)
 
+        from .watcher_routes import dispatch as watcher_dispatch
+        watcher_response = watcher_dispatch(self, req)
+        if watcher_response is not None:
+            return watcher_response
+
         # Dynamic job IDs must never bypass the same Host/session/CSRF gates
         # used by the exact-path routes above.
         from .job_routes import dispatch
