@@ -201,7 +201,18 @@ def test_open_http_stream_emits_one_final_expiry_frame(stream_app, service, monk
         connection, response = request(app, auth, f"/api/jobs/{job_id}/stream")
         try:
             assert response.status == 200
-            assert response.readline() == b"event: state\n"
+            # The reader publishes asynchronously; this fixture's 50ms
+            # heartbeat can legitimately arrive before its initial state.
+            # Ignore only valid idle framing, with a whole-wait deadline.
+            initial_deadline = time.monotonic() + 5
+            while time.monotonic() < initial_deadline:
+                line = response.readline(4097)
+                if line in (b": heartbeat\n", b"\n"):
+                    continue
+                assert line == b"event: state\n"
+                break
+            else:
+                pytest.fail("initial state did not arrive within five seconds")
             now[0] += SESSION_TTL_SECONDS
             # Heartbeats can keep read() alive forever if expiry regresses;
             # bound the whole receive, not just each socket read's idle time.
