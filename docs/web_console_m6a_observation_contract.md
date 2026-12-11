@@ -223,6 +223,29 @@ process feasibility, not a whole-machine latency guarantee. Full enumeration
 can exceed the five-second budget and must honestly return unknown. No live
 watcher or library root was scanned for this measurement.
 
+## Full-snapshot environment and shutdown limitation (review follow-up)
+
+The first backend candidate's fixture-PID-only N4 timing was insufficient:
+its narrowed environment made full CIM enumeration exceed the request budget
+on OfficePC. The missing setting is SYSTEMDRIVE. The helper now passes only
+SYSTEMROOT, SYSTEMDRIVE, WINDIR, TEMP, TMP and PATH, with a Windows-root-derived
+SYSTEMDRIVE fallback. Adding SYSTEMDRIVE alone reduces the full snapshot from
+6.532s to 1.734s in the controlled comparison. The real production-launch
+witness tools/check_watcher_scan.py records three full snapshots and fails
+rather than skips when unknown or over its default 3s target. Final-source
+measurements are 1.859 / 1.422 / 1.391s. Those are host-specific measurements,
+not permission to relax the five-second deadline or incomplete-evidence rule.
+No library/watch root is selected by this diagnostic.
+
+Deliberate fail-closed operator limitation: if root/native cleanup never
+returns, server shutdown and its console lock can wait indefinitely. A timeout
+cannot safely cancel a Python thread or pretend native handles were released.
+The operator may need to end that console process before restarting it; the
+private helper job's kill-on-last-close remains the process-death boundary.
+No autonomous console termination or admission release is added. Normal
+requests remain bounded and repeated checks cannot accumulate workers while
+cleanup is unsettled.
+
 ## Required witnesses and review evidence
 
 Use temporary roots and contained fixture processes. Inject process snapshots
