@@ -136,6 +136,24 @@ def test_parse_and_comicinfo_keep_the_romaji_and_the_original(monkeypatch, backe
     assert cbz_core.update_comicinfo_xml(xml, parsed) == (xml, False)
 
 
+@pytest.mark.parametrize("backend", [_backend_unavailable, _backend_reads_romaji_as_japanese])
+def test_a_distinct_incoming_localized_series_is_kept_in_notes(monkeypatch, backend):
+    # Review finding on #233 (codex-lead and connector): skipping the
+    # translation must not drop an existing native-script LocalizedSeries.
+    # It goes to <Notes> before the romaji replaces it, with or without a
+    # backend, and the next pass over that output changes nothing.
+    monkeypatch.setattr(cbz_core, "_run_googletrans", backend)
+    path = Path(r"C:\library\comix") / ATO / (ATO + ".cbz")
+    parsed = cbz_core.parse_comic_name(
+        path, library_root=Path(r"C:\library\comix"), display_tokens=True)
+    xml, changed = cbz_core.update_comicinfo_xml(
+        "<ComicInfo><LocalizedSeries>後の祭り</LocalizedSeries></ComicInfo>", parsed)
+    assert changed
+    assert "<LocalizedSeries>Ato no Matsuri</LocalizedSeries>" in xml
+    assert "Original LocalizedSeries: 後の祭り" in xml
+    assert cbz_core.update_comicinfo_xml(xml, parsed) == (xml, False)
+
+
 def test_a_localized_series_the_parser_does_not_own_is_still_translated(monkeypatch):
     # The skip is scoped to the romaji split: an existing LocalizedSeries on
     # an ordinary name keeps the pre-existing translate-and-note behaviour.
