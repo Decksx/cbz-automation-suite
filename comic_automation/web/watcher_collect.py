@@ -7,7 +7,7 @@ pipe reader actually settle. HTTP deadlines do not pretend to cancel a thread.
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import secrets
 import threading
 import time
@@ -15,6 +15,9 @@ import time
 from .config import REPO_ROOT
 from .jobs import win32
 from .watcher_process import MAX_BYTES, ScanEvidence, parse_snapshot
+
+HELPER_FAILURES = {41: 'scan_row_limit', 42: 'scan_command_line_limit',
+                   43: 'snapshot_too_large'}
 
 # Stream rather than retain CIM rows in PowerShell. Any exception leaves an
 # invalid/incomplete JSON document, which cannot establish an absent watcher.
@@ -24,16 +27,16 @@ $ErrorActionPreference='Stop'
 $count=0; $bytes=32
 [Console]::Out.Write('{"complete":true,"rows":[')
 Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
-    $count++; if($count -gt 4096){throw 'row limit'}
+    $count++; if($count -gt 4096){exit 41}
     $image=$_.Name; $command=$null
     if($image -in @('python.exe','pythonw.exe','py.exe')){
         $command=$_.CommandLine
-        if($null -eq $command -or $command.Length -gt 8192){throw 'candidate unavailable'}
+        if($null -ne $command -and $command.Length -gt 8192){exit 42}
     }
     $row=@{pid=$_.ProcessId;ppid=$_.ParentProcessId;image=$image;command_line=$command}
     $wire=ConvertTo-Json -InputObject $row -Depth 3 -Compress
     $bytes += [Text.Encoding]::UTF8.GetByteCount($wire)+1
-    if($bytes -gt 1048576){throw 'byte limit'}
+    if($bytes -gt 1048576){exit 43}
     if($count -gt 1){[Console]::Out.Write(',')}
     [Console]::Out.Write($wire)
 }
@@ -52,6 +55,10 @@ def _launch():
     environment = {key.upper(): value for key, value in os.environ.items()
                    if key.upper() in {'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'PATH'}}
     environment['SYSTEMROOT'] = str(system)
+    # Measured on OfficePC: omitting SYSTEMDRIVE makes a full CIM snapshot
+    # take >6s; adding just this Windows setting restores ~1.5s. Preserve
+    # that dependency explicitly rather than inheriting unrelated secrets.
+    environment['SYSTEMDRIVE'] = os.environ.get('SystemDrive') or PureWindowsPath(system).drive
     # A private native containment name, not an admitted/registered console job.
     name = '0' + ''.join(secrets.choice('0123456789ABCDEFGHJKMNPQRSTVWXYZ') for _ in range(25))
     return win32.launch(name, executable,
@@ -66,6 +73,7 @@ class _Capture:
         self.stream = stream
         self.data = bytearray()
         self.bad = threading.Event()
+        self.reason = None
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._read, name='watcher-cim-output', daemon=True)
 
@@ -75,8 +83,10 @@ class _Capture:
                 room = MAX_BYTES - len(self.data)
                 self.data.extend(chunk[:room])
                 if len(chunk) > room:
+                    self.reason = self.reason or 'snapshot_too_large'
                     self.bad.set()
         except Exception:
+            self.reason = self.reason or 'scan_failed'
             self.bad.set()
         finally:
             self.done.set()
@@ -95,7 +105,7 @@ def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
         return ScanEvidence('unknown', reason='observation_timeout')
     process = (launch or _launch)()
     capture = _Capture(process.stdout)
-    failed, started, zero = False, False, False
+    failed, started, zero, reason = False, False, False, None
     try:
         capture.thread.start()
         started = True
@@ -103,6 +113,7 @@ def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
             expired = clock() >= deadline or cancelled.is_set()
             if expired or capture.bad.is_set():
                 failed = True
+                reason = 'observation_timeout' if expired else capture.reason
             try:
                 zero = process.active_processes() == 0
                 exit_code = process.wait_root(0)
@@ -111,11 +122,12 @@ def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
                 if zero and exit_code is not None and capture.done.is_set():
                     capture.thread.join()
                     if failed or exit_code != 0:
-                        return ScanEvidence('unknown', reason='scan_failed')
+                        return ScanEvidence('unknown', reason=reason or HELPER_FAILURES.get(exit_code, 'scan_failed'))
                     return parse_snapshot(bytes(capture.data))
             except Exception:
                 # Unproven cleanup retains the worker/handles for another tick.
                 failed = True
+                reason = reason or 'scan_failed'
                 try:
                     process.terminate()
                 except Exception:
