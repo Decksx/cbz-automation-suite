@@ -136,6 +136,40 @@ def test_a_failed_check_replaces_the_earlier_verdict_and_labels_it_history(conso
         page.context.close()
 
 
+CARD_STATES = ("Running", "Stopped", "Unverified", "Unknown")
+
+
+def test_the_card_reads_the_real_route_through_the_real_gates(console, browser):
+    """No stub: the disposable server answers GET /api/watcher with its own
+    WatcherObserver, behind the same Host/session/browser-key gates as every
+    other API call. Which verdict comes back depends on the host (CI has no
+    watcher), so this pins the integration rather than a state: the request
+    is a 200 GET, and the card accepts the real DTO, so it never falls back to
+    the "wasn't understood" or HTTP-error paths. A field-name drift between
+    watcher_observer and watcher.js's strict 12-key check fails here."""
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    answers = []
+    context.on("response", lambda r: answers.append((r.request.method, r.status))
+               if r.url.endswith("/api/watcher") else None)
+    page = context.new_page()
+    try:
+        page.goto(_login_url(console))
+        _settled(page)
+        state = page.locator("#watcher-state").inner_text()
+        assert state in CARD_STATES
+        expect(page.locator("#watcher-notice")).not_to_contain_text("wasn't understood")
+        assert answers == [("GET", 200)]
+        if state != "Unknown":
+            # A definite verdict lists the sources it came from.
+            expect(page.locator("#watcher-facts")).not_to_be_empty()
+        page.click("#watcher-refresh")
+        _settled(page)
+        assert answers == [("GET", 200), ("GET", 200)]
+        expect(page.locator("#watcher-notice")).not_to_contain_text("wasn't understood")
+    finally:
+        context.close()
+
+
 def test_a_check_in_flight_is_labelled_and_cannot_overlap(console, browser):
     held = []
     page, calls = _page(browser, console, [_json(STOPPED), lambda route: held.append(route)])
