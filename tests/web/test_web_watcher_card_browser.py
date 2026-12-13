@@ -1,11 +1,17 @@
 """Read-only watcher card in installed Edge, over a disposable real server.
 
-GET /api/watcher is always answered by a route stub here: the backend route is
-codex-lead's M6a PR, and the card must render the agreed DTO (comic #228,
-comment 7637006938) verbatim without depending on any live watcher. The card
-has no control, so nothing here can start, stop or admit anything.
+Most tests answer GET /api/watcher with a route stub in the browser, so the
+card's handling of the agreed DTO (comic #228, comment 7637006938) is pinned
+without depending on any live watcher; those never reach the server's route.
+The real-route tests run the server in-process against a temporary watch root
+and a fixed process scan, through the real gates and the production observer
+(merged in #236). The card has no control, so nothing here can start, stop or
+admit anything.
 """
+import functools
 import json
+import os
+import threading
 
 import pytest
 
@@ -136,36 +142,91 @@ def test_a_failed_check_replaces_the_earlier_verdict_and_labels_it_history(conso
         page.context.close()
 
 
-CARD_STATES = ("Running", "Stopped", "Unverified", "Unknown")
+@pytest.fixture
+def wired(tmp_path):
+    """The real server, in-process so its observer can be pointed at a
+    temporary watch root. build_server's own wiring is what's under test, so
+    the fixture never constructs an observer itself; a test only re-points the
+    production instance's source and scanner (see _point_at)."""
+    from comic_automation.web import server, state_dir as sd
+    intake = tmp_path / "Intake"
+    intake.mkdir()
+    source = tmp_path / "cbz_watcher.py"
+    source.write_text(f"WATCH_FOLDER = {str(intake)!r}\n", encoding="utf-8")
+    library = tmp_path / "Library"
+    library.mkdir()
+    state = sd.open_state_dir(private_dir(tmp_path / "console",
+                                          config=f"[paths]\nlibrary = ['{library}']\n"), environ={})
+    http, app = server.build_server(state, 0)
+    thread = threading.Thread(target=http.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+    thread.start()
+    try:
+        session = json.loads((state.path / "session.json").read_text(encoding="utf-8"))
+        yield app, session, source
+    finally:
+        http.shutdown()
+        http.server_close()
+        state.close()
 
 
-def test_the_card_reads_the_real_route_through_the_real_gates(console, browser):
-    """No stub: the disposable server answers GET /api/watcher with its own
-    WatcherObserver, behind the same Host/session/browser-key gates as every
-    other API call. Which verdict comes back depends on the host (CI has no
-    watcher), so this pins the integration rather than a state: the request
-    is a 200 GET, and the card accepts the real DTO, so it never falls back to
-    the "wasn't understood" or HTTP-error paths. A field-name drift between
-    watcher_observer and watcher.js's strict 12-key check fails here."""
+def _point_at(app, source, scan):
+    """Keep the production WatcherObserver (worker, cache, deadline) and the
+    production observe() with its real root reader, mutex probe and root
+    recheck, all on the temporary root. Only the process scan is fixed, so the
+    verdict doesn't depend on what runs on the host. The type check is the
+    wiring witness: if build_server stops installing the observer, the route
+    falls back to unknown() and this assertion fails first."""
+    from comic_automation.web.watcher_observer import WatcherObserver, observe
+    assert type(app.watcher) is WatcherObserver
+    app.watcher.source = source
+    app.watcher.operation = functools.partial(observe, scanner=lambda deadline, cancelled: scan)
+
+
+REAL_ROUTE_CASES = [
+    # scan evidence, card label, text the facts must show
+    (("clear", None, None), "Stopped", None),
+    (("definite", 4242, None), "Running", "4242"),
+    (("suspicious", None, "scan_ambiguous"), "Can't confirm", "scan_ambiguous"),
+    (("unknown", None, "scan_failed"), "Unknown", "scan_failed"),
+]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows mutex and root identity")
+@pytest.mark.parametrize("scan,label,detail", REAL_ROUTE_CASES, ids=["stopped", "running", "unverified", "unknown"])
+def test_the_card_reads_the_real_route_from_a_completed_observation(wired, browser, scan, label, detail):
+    """No stub: GET /api/watcher goes through the real Host/session/browser-key
+    gates to the production observer, which reads the temporary root, opens its
+    (absent) mutex and rechecks the root. The answer must be a completed
+    observation (all three sources, a timestamp, not cached), so the route's
+    fallback unknown() can't pass, and the card must show the label watcher.js
+    really uses for that state, including "Can't confirm" for unverified."""
+    from comic_automation.web.watcher_process import ScanEvidence
+    app, session, source = wired
+    kind, pid, reason = scan
+    _point_at(app, source, ScanEvidence(kind, pid=pid, reason=reason))
     context = browser.new_context(viewport={"width": 1280, "height": 900})
     answers = []
-    context.on("response", lambda r: answers.append((r.request.method, r.status))
-               if r.url.endswith("/api/watcher") else None)
+    context.on("response", lambda r: answers.append(r) if r.url.endswith("/api/watcher") else None)
     page = context.new_page()
     try:
-        page.goto(_login_url(console))
+        page.goto(_login_url(session))
         _settled(page)
-        state = page.locator("#watcher-state").inner_text()
-        assert state in CARD_STATES
+        assert [(r.request.method, r.status) for r in answers] == [("GET", 200)]
+        dto = answers[0].json()
+        assert dto["observed_via"] == ["watch_root", "mutex", "cim"]
+        assert dto["observed_at"] and dto["cached"] is False and dto["age_ms"] == 0
+        expect(page.locator("#watcher-state")).to_have_text(label)
         expect(page.locator("#watcher-notice")).not_to_contain_text("wasn't understood")
-        assert answers == [("GET", 200)]
-        if state != "Unknown":
-            # A definite verdict lists the sources it came from.
-            expect(page.locator("#watcher-facts")).not_to_be_empty()
+        facts = page.locator("#watcher-facts")
+        expect(facts).to_contain_text("watch folder, instance lock, process list")
+        if detail:
+            expect(facts).to_contain_text(detail)
+        # A second check inside the five-second cache is the observer's reuse.
         page.click("#watcher-refresh")
         _settled(page)
-        assert answers == [("GET", 200), ("GET", 200)]
-        expect(page.locator("#watcher-notice")).not_to_contain_text("wasn't understood")
+        assert len(answers) == 2 and answers[1].json()["cached"] is True
+        expect(page.locator("#watcher-state")).to_have_text(label)
+        expect(page.locator("#watcher-status")).to_contain_text("reused")
     finally:
         context.close()
 
