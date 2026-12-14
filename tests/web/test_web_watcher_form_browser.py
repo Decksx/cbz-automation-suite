@@ -6,6 +6,12 @@ is recorded and answered with a fixture. The schema and defaults come from the
 real server, so the form is built from the reviewed watcher.json. No request
 here can admit a job; there is no Start control yet.
 
+The status card's automatic GET /api/watcher is also routed, before the first
+navigation. Unrouted, the real server's default observer would read the real
+watcher source's WATCH_FOLDER and probe the machine (codex-lead, #243). The
+`pages` fixture checks after every test that each such request was answered by
+the fixture, which marks its replies, and so never reached the server.
+
 What these tests pin is what the form SENDS, because the server is strict about
 it: a value for a switched-off setting is refused, an explicit empty stage list
 is refused, and stages are read in order and stop at the first empty one. Every
@@ -16,8 +22,8 @@ import json
 
 import pytest
 
-from comic_automation.web.argv import build_argv, resolve_params
-from comic_automation.web.tool_schema import load_registry
+from comic_automation.web.argv import ArgvError, build_argv, resolve_params
+from comic_automation.web.tool_schema import load_registry, validate_tool
 from test_web_browser_smoke import browser, _login_url  # noqa: F401
 from test_web_tools_browser import console, SERVER_WORK_MS  # noqa: F401
 from test_web_watcher_schema import _tk_command
@@ -30,25 +36,57 @@ STOP = {"mode": "wait", "gate": "M6c-owned-graceful-stop",
         "reason": TOOL.raw["stop"]["reason"]}
 
 
-def _watcher_page(browser, session):
-    """Open the console with the watcher offered as the only tool. Its detail
-    (schema and defaults) is the real server's; only the list is routed."""
-    page = browser.new_context(viewport={"width": 1280, "height": 1000}).new_page()
-    listing = {"tools": [{"id": "watcher", "label": "CBZ Watcher", "domain": "watcher", "kind": "service",
-                          "effects": "service", "dry_run_supported": False, "launchable": True}]}
-    page.route("**/api/tools", lambda route: route.fulfill(
-        status=200, content_type="application/json", body=json.dumps(listing)))
-    sent = []
+MARK = "x-test-fixture"
+# The fixed 12-key "can't tell" DTO, as the server's own unknown() shapes it.
+STATUS = {"state": "unknown", "owner": "unverified", "pid": None, "job_id": None, "display_command": None,
+          "identity_key": None, "scan_ok": False, "observed_at": None, "observed_via": [], "cached": False,
+          "age_ms": None, "reason": "observation_unavailable"}
 
-    def preview(route):
-        sent.append(route.request.post_data_json["params"])
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({
-            "seal_digest": "0" * 64, "display": "python -m scripts.cbz_watcher (fixture)",
-            "dry_run": False, "readonly": False, "effects": ["service"], "stop": STOP}))
-    page.route("**/api/tools/watcher/preview", preview)
-    page.goto(_login_url(session))
-    expect(page.locator("#tool-title")).to_have_text("CBZ Watcher", timeout=SERVER_WORK_MS)
-    return page, sent
+
+def _json(route, body, status=200):
+    route.fulfill(status=status, content_type="application/json", headers={MARK: "1"}, body=json.dumps(body))
+
+
+@pytest.fixture
+def pages(browser):
+    """Opens fixture pages and, after the test, proves every watcher status
+    request on them was answered by the fixture rather than the real server."""
+    seen = []
+
+    def open_tool(session, tool_id, label, detail=None):
+        """Open the console offering only *tool_id*. *detail* replaces the
+        server's GET /api/tools/<id> answer; None keeps the real one."""
+        page = browser.new_context(viewport={"width": 1280, "height": 1000}).new_page()
+        page.on("response", lambda response: seen.append(response)
+                if response.url.endswith("/api/watcher") else None)
+        # Routed before the first navigation: main.js asks for status on login.
+        page.route("**/api/watcher", lambda route: _json(route, STATUS))
+        listing = {"tools": [{"id": tool_id, "label": label, "domain": "test", "kind": "service",
+                              "effects": "service", "dry_run_supported": False, "launchable": True}]}
+        page.route("**/api/tools", lambda route: _json(route, listing))
+        if detail is not None:
+            page.route(f"**/api/tools/{tool_id}", lambda route: _json(route, detail))
+        sent = []
+
+        def preview(route):
+            sent.append(route.request.post_data_json["params"])
+            _json(route, {"seal_digest": "0" * 64, "display": f"python -m {tool_id} (fixture)",
+                          "dry_run": False, "readonly": False, "effects": ["service"], "stop": STOP})
+        page.route(f"**/api/tools/{tool_id}/preview", preview)
+        page.goto(_login_url(session))
+        expect(page.locator("#tool-title")).to_have_text(label, timeout=SERVER_WORK_MS)
+        return page, sent
+
+    yield open_tool
+    assert seen, "the status card never asked for watcher status, so isolation wasn't exercised"
+    assert all(response.headers.get(MARK) == "1" for response in seen), \
+        "a watcher status request reached the real server"
+
+
+@pytest.fixture
+def watcher_page(console, pages):
+    session, _ = console
+    return pages(session, "watcher", "CBZ Watcher")
 
 
 def _preview(page, sent):
@@ -63,9 +101,8 @@ def _visible(page, key):
     return page.locator(f"#tool-{key}").is_visible()
 
 
-def test_the_default_form_sends_tks_default_command(console, browser):
-    session, _ = console
-    page, sent = _watcher_page(browser, session)
+def test_the_default_form_sends_tks_default_command(watcher_page):
+    page, sent = watcher_page
     # Resolver on by default, so its options show; decensor off, so its don't.
     assert _visible(page, "resolver_threshold") and _visible(page, "resolver_comix_root")
     assert not _visible(page, "ai_decensor_models") and not _visible(page, "ai_decensor_archive_dir")
@@ -78,9 +115,8 @@ def test_the_default_form_sends_tks_default_command(console, browser):
     expect(page.locator("#tool-stop")).to_contain_text("Closing the console doesn't stop it either.")
 
 
-def test_switched_off_settings_are_hidden_and_never_sent(console, browser):
-    session, _ = console
-    page, sent = _watcher_page(browser, session)
+def test_switched_off_settings_are_hidden_and_never_sent(watcher_page):
+    page, sent = watcher_page
     page.check("#tool-ai_decensor")
     page.uncheck("#tool-series_resolver")
     assert not _visible(page, "resolver_threshold") and _visible(page, "ai_decensor_models")
@@ -94,9 +130,8 @@ def test_switched_off_settings_are_hidden_and_never_sent(console, browser):
                                              "--ai-decensor-model", "mosaic"]
 
 
-def test_a_hidden_group_comes_back_with_the_values_left_in_it(console, browser):
-    session, _ = console
-    page, sent = _watcher_page(browser, session)
+def test_a_hidden_group_comes_back_with_the_values_left_in_it(watcher_page):
+    page, sent = watcher_page
     page.fill("#tool-resolver_threshold", "0.99")
     page.uncheck("#tool-series_resolver")
     assert "resolver_threshold" not in _preview(page, sent)
@@ -111,9 +146,8 @@ def test_a_hidden_group_comes_back_with_the_values_left_in_it(console, browser):
     (["mosaic", "white_bars", "transparent_black", "black_bars"],
      ["mosaic", "white_bars", "transparent_black", "black_bars"]),
 ])
-def test_stages_are_read_in_order_and_stop_at_the_first_empty_one(console, browser, picks, expected):
-    session, _ = console
-    page, sent = _watcher_page(browser, session)
+def test_stages_are_read_in_order_and_stop_at_the_first_empty_one(watcher_page, picks, expected):
+    page, sent = watcher_page
     page.check("#tool-ai_decensor")
     for slot, pick in enumerate(picks, start=1):
         page.select_option(f"#tool-ai_decensor_models-{slot}", pick)
@@ -127,19 +161,70 @@ def test_stages_are_read_in_order_and_stop_at_the_first_empty_one(console, brows
         build_argv(TOOL, params)
 
 
-def test_a_repeated_stage_is_sent_as_picked_and_the_refusal_lands_on_the_stages(console, browser):
-    """The page doesn't de-duplicate (Tk does, silently): the server refuses a
-    repeat, and that refusal is shown beside the stage pickers."""
-    session, _ = console
-    page, _ = _watcher_page(browser, session)
+def test_a_repeated_stage_is_sent_as_picked_and_the_refusal_lands_on_the_stages(watcher_page):
+    """The page doesn't de-duplicate (Tk does, silently). The fixture answers
+    with whatever the real argv builder says about the body actually posted, so
+    a page that quietly de-duplicated would get a ready preview, not a refusal."""
+    page, _ = watcher_page
+    posted = []
+
+    def preview(route):
+        params = route.request.post_data_json["params"]
+        posted.append(params)
+        try:
+            build_argv(TOOL, params)
+        except ArgvError:
+            return _json(route, {"error": "INVALID_PARAMETERS", "message": "Check the highlighted settings.",
+                                 "details": {"errors": [{"key": "ai_decensor_models",
+                                                         "code": "INVALID_PARAMETERS"}]}}, status=422)
+        _json(route, {"seal_digest": "0" * 64, "display": "fixture", "dry_run": False, "readonly": False,
+                      "effects": ["service"], "stop": STOP})
     page.unroute("**/api/tools/watcher/preview")
-    page.route("**/api/tools/watcher/preview", lambda route: route.fulfill(
-        status=422, content_type="application/json", body=json.dumps({
-            "error": "INVALID_PARAMETERS", "message": "Check the highlighted settings.",
-            "details": {"errors": [{"key": "ai_decensor_models", "code": "INVALID_PARAMETERS"}]}})))
+    page.route("**/api/tools/watcher/preview", preview)
     page.check("#tool-ai_decensor")
     page.select_option("#tool-ai_decensor_models-2", "black_bars")
     page.click("#tool-preview")
     expect(page.locator("#tool-ai_decensor_models-error")).to_be_visible(timeout=SERVER_WORK_MS)
+    assert posted[-1]["ai_decensor_models"] == ["black_bars", "black_bars"]
     expect(page.locator("#tool-ai_decensor_models")).to_have_attribute("aria-invalid", "true")
     expect(page.locator("#tool-ai_decensor_models-1")).to_be_focused()
+
+
+def _conditional_tool(conditions):
+    """A synthetic bool-only tool: `enabled` plus one setting per (key, when)."""
+    params = [{"key": "enabled", "type": "bool", "default": True, "label": "enabled",
+               "emit": {"style": "flag", "flag": "--enabled"}}]
+    params += [{"key": key, "type": "bool", "default": True, "label": key, "when": when,
+                "emit": {"style": "flag", "flag": f"--{key}"}} for key, when in conditions]
+    raw = {"id": "conditions", "label": "Conditions", "domain": "test", "module": "scripts.fixture",
+           "parser": "scripts.fixture:build_parser", "kind": "service", "effects": "service",
+           "dry_run": "unsupported", "stop": {"mode": "none"}, "params": params}
+    return validate_tool(raw), {"tool": {"id": "conditions", "label": "Conditions"}, "schema": raw,
+                                "defaults": {p["key"]: p["default"] for p in params}}
+
+
+@pytest.mark.parametrize("d_when", [{"b": True, "a": True}, {"a": True, "b": True}],
+                         ids=["b-first", "a-first"])
+def test_a_dependency_shared_by_two_conditions_is_not_mistaken_for_a_cycle(console, pages, d_when):
+    """d needs a and b, and b needs a: a diamond, not a cycle. The backend
+    accepts it and emits --d, so the page must show and send d too."""
+    tool, detail = _conditional_tool([("a", {"enabled": True}), ("b", {"a": True}), ("d", d_when)])
+    session, _ = console
+    page, sent = pages(session, "conditions", "Conditions", detail)
+    assert _visible(page, "d")
+    params = _preview(page, sent)
+    assert params == {"enabled": True, "a": True, "b": True, "d": True}
+    assert build_argv(tool, params) == ["-m", "scripts.fixture", "--enabled", "--a", "--b", "--d"]
+    page.uncheck("#tool-a")                 # a off switches off b, and d with it
+    assert not _visible(page, "b") and not _visible(page, "d")
+    assert _preview(page, sent) == {"enabled": True, "a": False}
+
+
+def test_a_condition_cycle_reads_as_switched_off_rather_than_hanging(console, pages):
+    """The loader checks names and value types, not cycles, so this schema
+    loads. The page must still render, with both settings off and unsent."""
+    _, detail = _conditional_tool([("p", {"q": True}), ("q", {"p": True})])
+    session, _ = console
+    page, sent = pages(session, "conditions", "Conditions", detail)
+    assert not _visible(page, "p") and not _visible(page, "q")
+    assert _preview(page, sent) == {"enabled": True}
