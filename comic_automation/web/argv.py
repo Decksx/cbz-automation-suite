@@ -30,8 +30,11 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
 
     ``fixed`` maps a ``fixed`` parameter's configuration ``source`` to its value;
     the browser can never supply one. Parameters inactive under ``when`` are
-    still resolved here, so the seal records the full effective set; the builder
-    decides what to emit.
+    still resolved here from their defaults, so the seal records the full
+    effective set; the builder decides what to emit. A value *supplied* for an
+    inactive parameter is refused (M6b contract, comic #237): dropping it
+    silently would let the operator believe a setting applied that the command
+    never carries.
     """
     fixed = fixed or {}
     known = {p.key for p in tool.params}
@@ -50,6 +53,11 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
             value = fixed[source]
         elif param.key in supplied:
             value = supplied[param.key]
+            if param.type == "path" and param.get("optional") and isinstance(value, str):
+                # Tk trims folder fields and passes nothing for a blank one, so
+                # an optional path is trimmed and a blank one means "omit" (the
+                # tool keeps its own default), never an empty argument.
+                value = value.strip() or None
         elif "default" in param.raw:
             value = param.raw["default"]
         elif param.get("optional"):
@@ -68,13 +76,47 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
                 check_value(param, value, where)
             except SchemaError as exc:
                 raise ArgvError(str(exc)) from exc
+            if param.type == "number":
+                # One spelling per value: the JSON integer 1 and the float 1.0
+                # are the same threshold, but would emit "1" vs "1.0". The
+                # parser reads either back as a float, so reconstruction
+                # re-emits "1.0" and the round trip refused the integer
+                # spelling (codex-lead, comic #238). Floats emit via repr.
+                value = float(value)
         values[param.key] = value
+    for param in tool.params:
+        if param.key in supplied and not _active(param, values):
+            raise ArgvError(f"{tool.id}.{param.key}: applies only when {dict(param.get('when'))}; "
+                            "leave it out otherwise")
     return values
 
 
 def _active(param: Param, values: Mapping[str, Any]) -> bool:
     when = param.get("when")
     return when is None or all(values.get(k) == v for k, v in when.items())
+
+
+def supplied_from_parsed(tool: Tool, parsed: Mapping[str, Any], arguments: list[str]) -> dict[str, Any]:
+    """Turn a parser's namespace values back into what was originally supplied.
+
+    argparse fills in a default for every option, including ones the command
+    deliberately left out, so taking the namespace verbatim would turn an
+    omitted optional path into the tool's own default and an inactive option
+    into a supplied value. The round trip would then emit arguments the sealed
+    command never had, or refuse it. So a parameter is kept only if it is
+    active under ``when`` and, for an optional parameter, its flag actually
+    appears in ``arguments`` (M6b contract, comic #237: preserve omission).
+    """
+    out: dict[str, Any] = {}
+    for param in tool.params:
+        if param.key not in parsed:
+            continue
+        if not _active(param, parsed):
+            continue
+        if param.get("optional") and param.emit.flag is not None and param.emit.flag not in arguments:
+            continue
+        out[param.key] = parsed[param.key]
+    return out
 
 
 def _scalar(value: Any) -> str:
@@ -94,7 +136,18 @@ def _list_values(param: Param, value: list[str]) -> list[str]:
 def build_argv(tool: Tool, supplied: Mapping[str, Any],
                fixed: Mapping[str, str] | None = None) -> list[str]:
     """Build ``["-m", module, (subcommand), ...]`` for the supplied parameters."""
-    values = resolve_params(tool, supplied, fixed)
+    return emit_argv(tool, resolve_params(tool, supplied, fixed))
+
+
+def emit_argv(tool: Tool, values: Mapping[str, Any]) -> list[str]:
+    """Emit the argv for values that :func:`resolve_params` already produced.
+
+    For trusted callers (the launch registry) that hold resolved and
+    path-checked values. Those values include every inactive default, so
+    passing them back through ``resolve_params`` would read them as supplied
+    and refuse them (codex-lead, comic #238). Browser input goes through
+    :func:`build_argv`, never straight here.
+    """
     argv = ["-m", tool.module]
     if tool.subcommand:
         argv.append(tool.subcommand)

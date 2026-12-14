@@ -35,7 +35,9 @@ TOOL = validate_tool({
 }, origin="fixture.json")
 FIXED = {"naming.registry": r"C:\cfg\number-styles.json"}
 HEAD = ["-m", "scripts.fixture"]
-TAIL = ["--minutes", "30", "--count=2", "--tag", "abc", "--registry", r"C:\cfg\number-styles.json"]
+# A number emits its float spelling ("30.0" for the default 30) so argv
+# round-trips through argparse; an int keeps "2" (comic #238).
+TAIL = ["--minutes", "30.0", "--count=2", "--tag", "abc", "--registry", r"C:\cfg\number-styles.json"]
 
 
 def test_a_false_when_omits_the_dependent_parameter():

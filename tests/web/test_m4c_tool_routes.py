@@ -160,10 +160,25 @@ def test_tool_routes_require_a_session_and_csrf(web, library):
 def test_list_and_detail(web):
     app, auth, _ = web
     tools = call(app, "GET", "/api/tools", headers=auth).json["tools"]
-    assert [t["id"] for t in tools] == ["maintenance"] and tools[0]["launchable"] is True
+    # The watcher schema is registered ahead of its M6b backend (comic #237):
+    # listed, but not launchable, so the tools page filters it out.
+    assert {t["id"]: t["launchable"] for t in tools} == {"maintenance": True, "watcher": False}
     detail = call(app, "GET", "/api/tools/maintenance", headers=auth).json
     assert detail["defaults"]["dry_run"] is True and detail["schema"]["id"] == "maintenance"
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
+
+
+def test_the_watcher_schema_cannot_be_previewed_or_run_before_its_backend(web):
+    # Registering watcher.json must not open a launch path: preview and runs
+    # both go through LaunchRegistry.tool(), which refuses tools outside
+    # SUPPORTED_TOOLS. (This fixture's job double records a submit before its
+    # verifier runs, so the refusal code is the witness, not its call log.)
+    app, auth, csrf = web
+    pv = call(app, "POST", "/api/tools/watcher/preview", headers=post_headers(auth, csrf), body={"params": {}})
+    assert pv.status == 404 and pv.json["error"] == "UNKNOWN_TOOL"
+    run = call(app, "POST", "/api/tools/watcher/runs", headers=post_headers(auth, csrf),
+               body={"params": {}, "seal_digest": "0" * 64, "confirm_normal_run": True})
+    assert run.status == 404 and run.json["error"] == "UNKNOWN_TOOL"
 
 
 def test_preview_then_run_admits_with_the_previewed_digest(web, library):
