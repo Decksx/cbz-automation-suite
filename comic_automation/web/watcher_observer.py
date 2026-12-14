@@ -1,8 +1,10 @@
-"""M6a single-flight display observations, never an admission capability.
+"""Single-flight display observations and one-use fresh native absence proof.
 
 All potentially blocking root/native/scan/recheck operations run in one worker.
 Timeouts discard late results but retain the worker slot until actual exit.
-Only request threads compute cache age; no background polling is started.
+GET's cache is display-only. The private start integration may request a new
+observation and consume its bounded proof once; ledger compatibility and final
+pre-birth checking remain separate. No background polling is started.
 """
 from __future__ import annotations
 
@@ -10,11 +12,69 @@ from datetime import datetime, timezone
 import threading
 import time
 
+from .jobs.launch_spec import WatcherStartBinding
 from .watcher_collect import collect_scan
 from .watcher_mutex import WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
 
 BUDGET_SECONDS = 5.0
 CACHE_SECONDS = 5.0
+_FRESH_ISSUER = object()
+_OBSERVATION_KEYS = frozenset({'state', 'owner', 'pid', 'job_id', 'display_command',
+    'identity_key', 'scan_ok', 'observed_at', 'observed_via', 'cached', 'age_ms', 'reason'})
+_FRESH_REASONS = frozenset({'observation_unavailable', 'observation_in_progress',
+    'observation_failed', 'observation_timeout', 'watcher_binding_invalid',
+    'watcher_root_changed', 'watcher_not_absent', 'watcher_evidence_invalid',
+    'watcher_evidence_expired', 'watcher_evidence_used'})
+
+
+class FreshObservationRefused(RuntimeError):
+    """Fixed diagnostic for unavailable native proof, never raw exception text."""
+    def __init__(self, reason):
+        if reason not in _FRESH_REASONS:
+            raise ValueError('Invalid fresh observation reason')
+        super().__init__(reason)
+
+
+def _binding_fingerprint(binding):
+    """Validate/copy the sealed fingerprint without discovering or statting a root."""
+    try:
+        if type(binding) is not WatcherStartBinding:
+            raise ValueError
+        document = binding.document()
+        return tuple(document['root_identity']), document['identity_key']
+    except Exception:
+        raise FreshObservationRefused('watcher_binding_invalid') from None
+
+
+class FreshWatcherAbsence:
+    """Opaque one-attempt native evidence, issued only by fresh_absence().
+
+    consume() must run at its use site before committing admission or attempting
+    birth. It returns False (native absence) exactly once for the same binding,
+    before the observation deadline and before observer shutdown. This is not
+    ledger compatibility, console ownership or permission for other tool types.
+    It has no JSON decoder; a displayed DTO cannot be converted into this proof.
+    """
+    def __init__(self, issuer, fingerprint, issued_at, deadline, clock, cancelled):
+        if issuer is not _FRESH_ISSUER:
+            raise TypeError('Fresh observation issuer required')
+        self._fingerprint, self._issued_at, self._deadline = fingerprint, issued_at, deadline
+        self._clock, self._cancelled = clock, cancelled
+        self._lock, self._used = threading.Lock(), False
+
+    def consume(self, binding: WatcherStartBinding) -> bool:
+        """Consume one matching, unexpired proof; an unsuccessful attempt burns it too."""
+        with self._lock:
+            if self._used:
+                raise FreshObservationRefused('watcher_evidence_used')
+            self._used = True
+            if self._cancelled.is_set():
+                raise FreshObservationRefused('observation_unavailable')
+            if _binding_fingerprint(binding) != self._fingerprint:
+                raise FreshObservationRefused('watcher_root_changed')
+            if not self._issued_at <= self._clock() < self._deadline:
+                raise FreshObservationRefused('watcher_evidence_expired')
+            return False
 
 
 def unknown(reason='observation_unavailable') -> dict:
@@ -91,23 +151,75 @@ class WatcherObserver:
             cached = self._cached(now)
             if cached is not None:
                 return cached
-            if self._thread is not None and self._thread.is_alive():
-                return unknown('observation_in_progress')
-            deadline = now + self.budget
-            completed = threading.Event()
-            holder = []
+            try:
+                _, deadline, completed, holder = self._start_locked()
+            except FreshObservationRefused as exc:
+                return unknown(str(exc))
+        return self._wait_snapshot(deadline, completed, holder)
+
+    def _start_locked(self):
+        """Reserve the common worker while _lock is held; never queue or replace live work."""
+        if self._cancel.is_set():
+            raise FreshObservationRefused('observation_unavailable')
+        if self._thread is not None and self._thread.is_alive():
+            raise FreshObservationRefused('observation_in_progress')
+        started = self.clock()
+        deadline = started + self.budget
+        completed, holder = threading.Event(), []
+        try:
             self._thread = threading.Thread(target=self._run, args=(deadline, completed, holder),
                                             name='watcher-observation', daemon=True)
-            try:
-                self._thread.start()
-            except Exception:
-                # Retain a possibly born thread; it is never replaced if alive.
-                return unknown('observation_failed')
+            self._thread.start()
+        except Exception:
+            # A start exception may follow native thread birth. Its slot stays
+            # reserved until the thread actually exits, for both consumers.
+            raise FreshObservationRefused('observation_failed') from None
+        return started, deadline, completed, holder
+
+    def _wait_snapshot(self, deadline, completed, holder):
+        """Wait for this attempt's own result; an expired worker cannot publish it."""
         completed.wait(max(0, deadline - self.clock()))
         with self._lock:
             if holder and self.clock() < deadline and not self._cancel.is_set():
                 return {**holder[0], 'observed_via': list(holder[0]['observed_via'])}
         return unknown('observation_timeout')
+
+    def fresh_absence(self, binding: WatcherStartBinding) -> FreshWatcherAbsence:
+        """Observe anew in the shared slot, bypassing cache, then issue one-use evidence.
+
+        A busy slot refuses immediately even when GET has a recent stopped
+        cache. No request can supply a DTO, operation, root path or freshness
+        flag here. The instance's trusted operation/source supply the evidence.
+        Fresh completed results may still populate the display cache.
+        """
+        fingerprint = _binding_fingerprint(binding)
+        with self._lock:
+            started, deadline, completed, holder = self._start_locked()
+        try:
+            result = self._wait_snapshot(deadline, completed, holder)
+        except Exception:
+            raise FreshObservationRefused('observation_failed') from None
+        with self._lock:
+            if self._cancel.is_set():
+                raise FreshObservationRefused('observation_unavailable')
+            now = self.clock()
+            if not holder or not started <= now < deadline:
+                raise FreshObservationRefused('observation_timeout')
+            if type(result) is not dict or set(result) != _OBSERVATION_KEYS:
+                raise FreshObservationRefused('watcher_evidence_invalid')
+            if (result['state'] != 'stopped' or result['owner'] != 'none'
+                    or result['scan_ok'] is not True or result['reason'] is not None):
+                raise FreshObservationRefused('watcher_not_absent')
+            if result['identity_key'] != fingerprint[1]:
+                raise FreshObservationRefused('watcher_root_changed')
+            if (any(result[key] is not None for key in ('pid', 'job_id', 'display_command'))
+                    or result['observed_via'] != ['watch_root', 'mutex', 'cim']
+                    or result['cached'] is not False or type(result['age_ms']) is not int
+                    or result['age_ms'] != 0 or not isinstance(result['observed_at'], str)
+                    or not result['observed_at']):
+                raise FreshObservationRefused('watcher_evidence_invalid')
+            return FreshWatcherAbsence(_FRESH_ISSUER, fingerprint, now, deadline,
+                                       self.clock, self._cancel)
 
     def _run(self, deadline, completed, holder):
         try:
