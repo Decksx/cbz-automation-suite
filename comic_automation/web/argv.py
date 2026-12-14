@@ -76,6 +76,13 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
                 check_value(param, value, where)
             except SchemaError as exc:
                 raise ArgvError(str(exc)) from exc
+            if param.type == "number":
+                # One spelling per value: the JSON integer 1 and the float 1.0
+                # are the same threshold, but would emit "1" vs "1.0". The
+                # parser reads either back as a float, so reconstruction
+                # re-emits "1.0" and the round trip refused the integer
+                # spelling (codex-lead, comic #238). Floats emit via repr.
+                value = float(value)
         values[param.key] = value
     for param in tool.params:
         if param.key in supplied and not _active(param, values):
