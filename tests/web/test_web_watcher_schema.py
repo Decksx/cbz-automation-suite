@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import math
 import sys
+from pathlib import Path
 
 import pytest
 
 from apps import cbz_gui
-from comic_automation.web.argv import ArgvError, build_argv, resolve_params
+from comic_automation.web.argv import ArgvError, build_argv, emit_argv, resolve_params, supplied_from_parsed
 from comic_automation.web.jobs.store import JobRefused
 from comic_automation.web.launch_registry import SUPPORTED_TOOLS, LaunchRegistry
 from comic_automation.web.tool_schema import load_registry
@@ -184,6 +185,147 @@ def test_the_schema_exposes_exactly_the_tk_flags_and_omits_cli_only_options():
 def test_values_the_watcher_schema_forbids_are_refused(params, message):
     with pytest.raises(ArgvError, match=message):
         build_argv(TOOL, params)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", None), ("   ", None), (f"  {COMIX}  ", COMIX), (COMIX, COMIX),
+])
+def test_blank_and_padded_paths_match_tk_given_the_same_raw_text(raw, expected):
+    """Tk trims a folder field and passes nothing for a blank one. The console
+    gets the raw text the operator typed, so it must do the same: blank means
+    omitted (the watcher keeps its default), never an empty argument."""
+    console = build_argv(TOOL, {"resolver_comix_root": raw})
+    tk = _tk_command_raw(resolve_params(TOOL, {}), resolver_comix_root=raw)
+    assert console == tk[1:]
+    assert resolve_params(TOOL, {"resolver_comix_root": raw})["resolver_comix_root"] == expected
+    if expected is None:
+        assert "--resolver-comix-root" not in console
+
+
+@pytest.mark.parametrize("raw", ["", "  "])
+def test_a_blank_archive_dir_is_omitted_like_tk(raw):
+    params = {"ai_decensor": True, "ai_decensor_archive_dir": raw}
+    console = build_argv(TOOL, params)
+    assert "--ai-decensor-archive-dir" not in console
+    assert console == _tk_command_raw(resolve_params(TOOL, {"ai_decensor": True}),
+                                      ai_decensor_archive_dir=raw)[1:]
+
+
+def test_a_blank_value_for_a_switched_off_option_is_still_refused():
+    # Trimming happens before the inactive check sees it, but the key was
+    # still supplied, and supplying any value for an inactive option refuses.
+    with pytest.raises(ArgvError, match="applies only when"):
+        build_argv(TOOL, {"series_resolver": False, "resolver_comix_root": "  "})
+
+
+def _tk_command_raw(values: dict, **raw_fields) -> list[str]:
+    """Tk's builder with some folder fields set to raw (untrimmed) text."""
+    launcher = cbz_gui.CBZLauncherApp.__new__(cbz_gui.CBZLauncherApp)
+    stages = list(values["ai_decensor_models"]) + ["None"] * (4 - len(values["ai_decensor_models"]))
+    fields = {
+        "series_resolver": values["series_resolver"],
+        "resolver_comix_root": values["resolver_comix_root"] or "",
+        "resolver_manga_root": values["resolver_manga_root"] or "",
+        "resolver_quarantine_root": values["resolver_quarantine_root"] or "",
+        "resolver_threshold": repr(values["resolver_threshold"]),
+        "resolver_refresh": values["resolver_refresh"],
+        "resolver_normalize_apostrophes": values["resolver_normalize_apostrophes"],
+        "ai_decensor": values["ai_decensor"],
+        **{f"ai_decensor_stage_{i + 1}": stage for i, stage in enumerate(stages)},
+        "ai_decensor_archive_dir": values["ai_decensor_archive_dir"] or "",
+        "ai_decensor_reprocess": values["ai_decensor_reprocess"],
+        **raw_fields,
+    }
+    launcher._option_vars = {key: _Var(value) for key, value in fields.items()}
+    return launcher._build_command(next(t for t in cbz_gui.TOOLS if t["id"] == "watcher"))
+
+
+@pytest.fixture
+def registry(tmp_path):
+    """A registry whose path roles point at real temporary folders."""
+    roots = {role: tmp_path / role for role in ("library", "quarantine", "decensor_archive")}
+    for root in roots.values():
+        root.mkdir()
+    (roots["library"] / "Comix").mkdir()
+    (roots["decensor_archive"] / "originals").mkdir()
+    return LaunchRegistry({role: (str(root),) for role, root in roots.items()}), roots
+
+
+def _registry_cases(roots):
+    yield {}
+    yield {"series_resolver": False}
+    yield {"ai_decensor": True}
+    yield {"series_resolver": False, "ai_decensor": True, "ai_decensor_models": ["mosaic"]}
+    yield {"resolver_comix_root": str(roots["library"] / "Comix"), "resolver_refresh": True}
+    yield {"ai_decensor": True, "ai_decensor_archive_dir": f"  {roots['decensor_archive'] / 'originals'}  "}
+    yield {"resolver_comix_root": "   "}
+
+
+def test_the_registrys_own_resolve_and_path_check_chain_emits_the_argv(registry):
+    """codex-lead's repro on comic #238: the registry resolves and path-checks
+    values (every inactive default included), then emits. Re-resolving those
+    values used to refuse the inactive defaults. LaunchRegistry.spec() isn't
+    called here because, once #239 lands, a watcher spec also needs its start
+    binding from the M6b backend; the emission step is what's under test."""
+    reg, roots = registry
+    for params in _registry_cases(roots):
+        values = reg._values(TOOL, params)
+        assert emit_argv(TOOL, values) == build_argv(TOOL, params), params
+
+
+def test_parsed_arguments_round_trip_to_the_same_argv(registry):
+    """The reconstruction step: argparse fills a default for every option, so
+    the parsed values must drop omitted optional and inactive parameters before
+    being re-emitted, or the round trip adds arguments the seal never had."""
+    reg, roots = registry
+    for params in _registry_cases(roots):
+        argv = build_argv(TOOL, params)
+        namespace = build_argument_parser().parse_args(argv[2:])
+        # The same conversion LaunchRegistry.reconstruct applies to the namespace.
+        parsed = {p.key: getattr(namespace, p.key) for p in TOOL.params if hasattr(namespace, p.key)}
+        parsed = {k: str(v) if isinstance(v, Path) else v for k, v in parsed.items()}
+        supplied = supplied_from_parsed(TOOL, parsed, argv[2:])
+        assert emit_argv(TOOL, reg._values(TOOL, supplied)) == argv, params
+        # Without the filter, argparse's own defaults would leak back in.
+        assert "resolver_comix_root" not in supplied or "--resolver-comix-root" in argv
+
+
+class _RecordedSpec:
+    """Stands in for LaunchSpec so spec()/reconstruct() run for real without
+    the watcher start binding that the M6b backend (#239) will require."""
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+@pytest.fixture
+def recording_registry(registry, monkeypatch):
+    from comic_automation.web import launch_registry as lr
+    monkeypatch.setattr(lr, "LaunchSpec", _RecordedSpec)
+    reg, roots = registry
+    reg.python_executable = sys.executable
+    return reg, roots, lr
+
+
+def test_launch_registry_spec_emits_inactive_defaults_without_refusing(recording_registry):
+    reg, roots, lr = recording_registry
+    for params in _registry_cases(roots):
+        spec = reg.spec(TOOL, reg._values(TOOL, params))
+        assert list(spec.arguments) == list(lr.PREFIX) + build_argv(TOOL, params), params
+
+
+def test_launch_registry_reconstruct_round_trips_omitted_and_inactive_params(recording_registry, monkeypatch):
+    """The real reconstruct(): sealed schema/source hashes, the parser, then
+    the omission-preserving mapping and re-emission. The watcher is admitted to
+    SUPPORTED_TOOLS for this test only."""
+    reg, roots, lr = recording_registry
+    monkeypatch.setattr(lr, "SUPPORTED_TOOLS", frozenset({"maintenance", "watcher"}))
+    files = [{"role": "registry", "sha256": lr._sha256(reg.schema_file(TOOL))},
+             {"role": "source", "sha256": lr._sha256(reg.entry_source(TOOL))}]
+    for params in _registry_cases(roots):
+        arguments = list(lr.PREFIX) + build_argv(TOOL, params)
+        command = {"tool_id": "watcher", "seal": {"arguments": arguments, "files": files},
+                   "kind": "service", "readonly": False, "dry_run": False, "effects": ["service"]}
+        assert list(reg.reconstruct(command).arguments) == arguments, params
 
 
 def test_an_inactive_parameter_still_resolves_its_default_for_the_seal():
