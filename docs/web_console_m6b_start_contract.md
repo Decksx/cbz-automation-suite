@@ -83,12 +83,21 @@ populated defaults. Unknown keys and supplied inactive conditional values
 refuse. Defaults derive from trusted configuration and documented Tk behavior,
 not copied historical drive letters.
 
-The threshold is an optional finite number in the inclusive range [0, 1];
-booleans, NaN, infinity and out-of-range values refuse. Blank/absent means no
-threshold flag, retaining the parser default. The form defaults to 0.95 and
-may offer Tk's 0.95/0.97/0.99 presets. Accepting other finite in-range numbers
-is a deliberate validation/interface extension over Tk's select widget;
-Tk's builder itself passes any non-empty threshold text without checking it.
+The threshold is a finite number in the inclusive range [0, 1]; booleans,
+NaN, infinity, strings and out-of-range values refuse. Refinement accepted in
+the #238 review (2026-12-14): the schema gives it a default of 0.95 rather
+than making it optional, because the meta-schema has no optional number and
+Tk's select always sends a value. So an omitted threshold resolves to 0.95 and
+is emitted as `--resolver-threshold 0.95` while the resolver is on, exactly as
+Tk does; null or blank is refused, not treated as omission. The parser's own
+default is also 0.95. The form may offer Tk's 0.95/0.97/0.99 presets.
+Accepting other finite in-range numbers is a deliberate validation/interface
+extension over Tk's select widget; Tk's builder itself passes any non-empty
+threshold text without checking it.
+
+An explicitly empty `ai_decensor_models` list refuses at the API. The form
+expresses "no stage selected" by omitting the key, which resolves to
+`[black_bars]` as described below.
 
 Tk's stage builder stops at the first `None` and silently de-duplicates its
 selected prefix. The web form also ends optional-stage selection at the first
