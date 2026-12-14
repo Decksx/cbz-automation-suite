@@ -270,9 +270,24 @@ process, executable, ownership record, freshness flag or admission result.
 
 | Route | Request | Result |
 | --- | --- | --- |
-| POST /api/tools/watcher/preview | `{params}` | Existing preview fields: seal_digest, display, dry_run=false, readonly=false, effects=[service], stop.mode=wait |
+| POST /api/tools/watcher/preview | `{params}` | seal_digest, display, dry_run=false, readonly=false, effects=[service], stop.mode=wait, watch_folder (display-only string) |
 | POST /api/watcher/start | `{params, seal_digest, confirm_normal_run: true}` | 202 `{job_id}`, optionally spawn=unconfirmed as today |
 | POST /api/tools/watcher/runs | Same start body | The same start service, not an alternate admission path |
+
+The watcher preview's required `watch_folder` is a non-empty absolute directory
+path string: the trusted root reader's M1-resolved path for the same physical
+identity bound into that preview's v2 seal, after bounded discovery and root
+recheck. It is the effective directory, not the source filename, an editable
+parameter, an identity key or freshness evidence. An unavailable root refuses
+preview; do not substitute an empty/unknown path or a caller-provided value.
+The form renders this field as read-only text, never HTML.
+
+This is a watcher-preview-only response extension. The browser never sends
+`watch_folder` back: both Start aliases accept exactly the request keys in the
+table and rebuild the trusted root binding independently. Supplying the field
+at the top level or inside params refuses, including if it equals the displayed
+value. The existing maintenance preview and 12-key watcher status DTO do not
+gain a path member. Displaying the path grants no Start or admission permission.
 
 The explicit confirmation refines the abridged design's Start request and
 matches M4c's existing service/writing verification seam. JSON requires exactly
@@ -334,6 +349,10 @@ is operator-run, using the existing supported detached-host procedure.
 - Real authenticated route + temporary fixture watcher + browser preview/start
   integration; denied/expired security never reaches admission. No live Stop
   policy, extra child spawn or production-library operation is introduced.
+  Watcher preview displays the resolved `watch_folder` from the sealed binding
+  as read-only text; it is absent from Start requests and cannot override the
+  root even when a forged value matches the display. Missing/unavailable roots
+  refuse preview. Maintenance preview and the watcher status DTO stay unchanged.
 
 Mutation-check those guards and report each exact head and partial/host-dependent
 result. A passing documentation PR does not satisfy these runtime witnesses.
