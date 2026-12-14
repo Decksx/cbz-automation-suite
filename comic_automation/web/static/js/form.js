@@ -159,13 +159,20 @@ export function buildForm(schema, defaults) {
   // value (Tk greys out the resolver and decensor options the same way). The
   // server refuses a value for a setting that doesn't apply, so an inactive
   // setting is hidden and left out of values(), never sent as a stale default.
-  function active(key, seen = new Set()) {
+  //
+  // `path` holds only the settings on the current chain of conditions, never
+  // the siblings already checked: two conditions can share a dependency (d
+  // needs a and b, b needs a) without that being a cycle (codex-lead, #243).
+  // A real cycle can never be satisfied, so it reads as inactive. The schema
+  // loader checks condition names and value types but not cycles, so this
+  // guard is what stops a cyclic schema recursing forever.
+  function active(key, path = new Set()) {
     const when = conditions.get(key);
     if (!when) return true;
-    if (seen.has(key)) return false;                 // a cycle can't be satisfied; the schema loader refuses one anyway
-    seen.add(key);
+    if (path.has(key)) return false;
+    const deeper = new Set(path).add(key);
     return Object.entries(when).every(([other, expected]) =>
-      readers.has(other) && active(other, seen) &&
+      readers.has(other) && active(other, deeper) &&
       JSON.stringify(readers.get(other)()) === JSON.stringify(expected));
   }
 
