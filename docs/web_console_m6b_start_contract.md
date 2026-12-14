@@ -22,6 +22,10 @@ still requires the separate interrupt/recovery gate. M6b preserves `wait`
 policy: a claimed/running watcher cannot be stopped from the console yet.
 The preview/form must state that limitation before confirmation. No UI may
 promise Stop, and the manual status check remains independent of admission.
+It must also say plainly that closing the console, including using the
+desktop Stop CBZ Console shortcut, does not stop its detached watcher. Before
+Start rollout, the shortcut's confirmation must not claim all jobs stop when
+it stops only the console PID. No helper code is changed by this contract.
 
 ## Existing seams and the changes they require
 
@@ -55,17 +59,54 @@ dry-run switch, and stop mode `wait`. The full source parser and current Tk
 argv are the parity witnesses; the abridged schema in design section 8.3 is
 not a frozen inventory or a current-default measurement.
 
-Claude's schema must cover the agreed GUI options using actual parser names,
-including ordered `ai_decensor_models`, resolver roots/threshold/options,
-processing/review/quarantine roots, Camelia paths and backups, readiness
-holding, and number style. Every path maps to an existing reviewed role or
-an explicitly reviewed role extension; an arbitrary path/executable is never
-passed through. Defaults come from trusted configuration and documented GUI
-behavior, not copied historical drive letters. Inactive conditional values,
-unknown keys, duplicate model stages and more than four stages refuse.
-`number_style_registry` remains configuration-owned. `--stop-file` is reserved
-and omitted in M6b; browser input cannot choose it. M6c will specify its
-job-bound derivation and seal before that argument is introduced.
+The M6b schema exposes exactly the Tk watcher set below. The parity witness
+is the watcher branch of `apps/cbz_gui.py`'s argv builder plus the source
+parser; parser support alone does not make an option a GUI option.
+
+| Parameters | Emitted arguments when enabled |
+| --- | --- |
+| `series_resolver` | `--series-resolver` |
+| `resolver_comix_root`, `resolver_manga_root`, `resolver_quarantine_root` | The corresponding `--resolver-*-root`, only when non-empty |
+| `resolver_threshold`, `resolver_refresh`, `resolver_normalize_apostrophes` | `--resolver-threshold`, `--resolver-refresh`, `--resolver-normalize-apostrophes` |
+| `ai_decensor` | `--ai-decensor` |
+| `ai_decensor_models` | Ordered repeated `--ai-decensor-model` arguments, one to four stages |
+| `ai_decensor_archive_dir`, `ai_decensor_reprocess` | `--ai-decensor-archive-dir` only when non-empty, and `--ai-decensor-reprocess` |
+
+Resolver children are active only with series_resolver; decensor children
+only with ai_decensor. The four exposed paths use library (comix/manga),
+quarantine (resolver quarantine), and decensor_archive (archive directory)
+roles. Trim whitespace as Tk does; blank/absent optional paths emit no flag,
+so the watcher retains its parser default. Validate the effective trusted
+default against the relevant path role without adding that omitted flag.
+Round-trip validation must preserve omission, not blindly re-emit argparse's
+populated defaults. Unknown keys and supplied inactive conditional values
+refuse. Defaults derive from trusted configuration and documented Tk behavior,
+not copied historical drive letters.
+
+The threshold is an optional finite number in the inclusive range [0, 1];
+booleans, NaN, infinity and out-of-range values refuse. Blank/absent means no
+threshold flag, retaining the parser default. The form defaults to 0.95 and
+may offer Tk's 0.95/0.97/0.99 presets. Accepting other finite in-range numbers
+is a deliberate validation/interface extension over Tk's select widget;
+Tk's builder itself passes any non-empty threshold text without checking it.
+
+Tk's stage builder stops at the first `None` and silently de-duplicates its
+selected prefix. The web form also ends optional-stage selection at the first
+None, serializing only that prefix as an ordered model list; None is not an
+API model value. Deliberate divergence: the backend refuses repeated stages
+instead of silently de-duplicating them. More than four stages also refuse.
+When decensor is enabled with no stages selected, resolve to `[black_bars]`
+and emit that stage, matching Tk's fallback. Allowed stage names remain the
+parser's black_bars, transparent_black, white_bars and mosaic.
+
+Every other parser option is omitted from M6b argv, exactly as Tk does:
+processing/review/general quarantine roots, Camelia root/interpreter, decensor
+backup directory, readiness options and both number-style options. Their
+trusted parser defaults stay in effect; exposing one later requires a separate
+reviewed extension and any necessary path role. In particular, M6b does not
+emit `--number-style-registry`. `--stop-file` is reserved and omitted too;
+browser input cannot choose it. M6c will specify its job-bound derivation and
+seal before that argument is introduced.
 
 Preview validates paths and builds canonical argv with the existing builder;
 it does not acquire the watcher mutex, scan processes, admit a row or launch.
@@ -253,9 +294,12 @@ fixed snapshots and explicit barriers. Never launch the real watcher against
 production data or escape the test host's Job Object. Actual detached acceptance
 is operator-run, using the existing supported detached-host procedure.
 
-- Schema/argv parity against parser and Tk builder; real current option names,
-  ordered models, conditional fields, fixed naming registry, path policy,
-  no browser stop-file/executable/root override; no import side effects for
+- Schema/argv parity against the actual Tk set and parser; omitted CLI-only
+  flags and blank optional paths, validated effective defaults without forced
+  emission, conditional fields, finite bounded threshold and path policy.
+  Pin first-None truncation and black_bars fallback, and the intentional
+  duplicate-refusal divergence; the naming-registry flag stays omitted.
+  No browser stop-file/executable/root override; no import side effects for
   watch-root discovery. All launch-affecting fields round-trip under the seal.
 - Version-2 binding rejects changed source/root/schema/interpreter/environment,
   including edits preserving metadata and alias/root replacement. Existing
@@ -276,6 +320,8 @@ is operator-run, using the existing supported detached-host procedure.
   membership, changed command/root and multiple candidates. Restart does not
   adopt an external process or relaunch a holding service. GET remains bounded,
   read-only and independent of the admission lock; cache still grants no rights.
+  Hold admission during a blocked fresh check and prove GET /api/watcher stays
+  responsive without acquiring that exclusion.
 - Real authenticated route + temporary fixture watcher + browser preview/start
   integration; denied/expired security never reaches admission. No live Stop
   policy, extra child spawn or production-library operation is introduced.
