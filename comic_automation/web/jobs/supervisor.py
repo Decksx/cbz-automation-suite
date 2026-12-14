@@ -67,6 +67,7 @@ class Supervisor:
     it is not permission to cancel storage or stop detached runners.
     """
     def __init__(self, state, *, verifier=None, watcher_observation=None,
+                 watcher_start_observer=None,
                  outcome_mapper=None, interval=30.0, page_size=100):
         if (type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0
                 or type(page_size) is not int or not 1 <= page_size <= 1000):
@@ -74,7 +75,8 @@ class Supervisor:
         if state._lock is None:
             raise JobRefused("CONSOLE_OWNERSHIP_REQUIRED")
         self.state = state
-        self.store = JobStore(state, verifier=verifier, watcher_observation=watcher_observation)
+        self.store = JobStore(state, verifier=verifier, watcher_observation=watcher_observation,
+                              watcher_start_observer=watcher_start_observer)
         self.streams = SharedLogReaders(self.store)
         self.outcome_mapper = outcome_mapper
         self.interval, self.page_size = interval, page_size

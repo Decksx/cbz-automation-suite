@@ -79,12 +79,19 @@ class Runner:
         self.root_exit = self.zero_at = self.cleanup_at = self.terminate_at = None
         self.running_saved = self.uncertain_saved = self.published = self.terminal = False
         self.cancelled = False
+        self.watcher_start_observer = None
         self.next_refresh = 0
         self.hold_after = 0
 
     @classmethod
-    def start(cls, store, job_id, nonce, *, registry=None, limits=Limits(), clock=time.monotonic):
-        """Claim exactly once, prepare logs and revalidate before one native birth."""
+    def start(cls, store, job_id, nonce, *, registry=None, watcher_start_observer=None,
+              limits=Limits(), clock=time.monotonic):
+        """Claim once, prepare logs and revalidate before one native birth.
+
+        A v2 watcher also requires its own trusted watcher_start_observer. This
+        runner owns its cleanup until actual exit; never pass a shared server
+        observer. Missing fresh authority refuses, with no zero-argument fallback.
+        """
         claim = store.claim(job_id, nonce, win32.current_identity())
         owner = cls(store, claim, limits=limits, clock=clock)
         attempted = False
@@ -97,6 +104,15 @@ class Runner:
             if store.get(job_id)["stop_requested_ms"] is not None:
                 raise JobRefused("STOP_REQUESTED_BEFORE_BIRTH")
             owner.spec = reconstruct(command, registry)
+            # This is separate from the server's admission observation. The
+            # runner owns this observer/cleanup for its one claim; command JSON
+            # cannot select it. Missing adapters refuse even if admission passed.
+            if owner.spec.watcher_start is not None:
+                from . import watcher_gate
+                owner.watcher_start_observer = watcher_gate.require_observer(watcher_start_observer)
+                proof = watcher_gate.fresh_proof(owner.watcher_start_observer, owner.spec.watcher_start)
+                store.check_before_create(claim, owner.version)
+                watcher_gate.consume(proof, owner.spec.watcher_start)
             attempted = True
             spec = owner.spec
             owner.process = win32.launch(job_id, spec.executable, spec.arguments,
@@ -257,6 +273,10 @@ class Runner:
             # mutation cannot safely cancel an already in-flight DB commit.
             return
         settled = self.terminal or self._observe(now)
+        if self.watcher_start_observer is not None:
+            # A timeout is not cancellation proof. Retain the live runner claim
+            # and host until native observation/helper cleanup actually exits.
+            settled = self.watcher_start_observer.close(0) and settled
         if not self.terminal and self.pump is not None and self.pump.error is not None:
             self._uncertain("LOG_UNKNOWN_TAIL:" + self.pump.error)
         if self.io is not None:

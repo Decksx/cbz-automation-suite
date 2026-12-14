@@ -101,3 +101,70 @@ All native evidence uses temporary fixtures. No real watcher, desktop control,
 production root/state/library, machine-wide scan, breakaway or detached test is
 accessed. The next backend unit is the service-scoped admission hook and separate
 pre-birth fresh check; this evidence object cannot supply ledger compatibility.
+
+## Admission and pre-birth gate interface (2026-12-14 17:30 UTC)
+
+Basis: master `911820b185021bfb795f3606c776f89a123f06d0`, after the schema,
+seal and shared fresh-observer units merged. Codex implements; Claude reviews.
+
+- `JobStore(..., watcher_start_observer=observer)` and Supervisor's forwarding
+  keyword are trusted dependencies, never request fields. Only a verified
+  watcher/service/non-readonly/non-dry-run request with service effects and
+  the canonical v2 seal can select this path. Other requests retain their
+  legacy watcher-observation policy; clear watcher-start evidence cannot grant
+  normal maintenance permission. Missing observer refuses, even if the legacy
+  zero-argument callback returns False. A boolean/DTO is never fresh authority.
+- Admission retains the OS exclusion, checks holding rows, prepares/fsyncs/
+  reads back the immutable command, then requests a NEW bounded observation.
+  Native/root/scan work happens outside SQLite's write transaction. Within the
+  short transaction, compatibility is checked again and the one-use proof's
+  binding/deadline is consumed immediately before inserting the admitted row.
+  Waiting for the write slot cannot extend freshness. Refusal may leave the
+  existing reconciliation-owned orphan directory, never an admitted row.
+- `Runner.start(..., watcher_start_observer=observer)` requires a separate
+  runner-owned observer for a reconstructed v2 watcher. Final reconstruction
+  and log setup precede its NEW observation. `check_before_create` then checks
+  pinned home, live lock/claim generation and stop intent; consuming the proof
+  checks expiry after those potentially slow operations. Attempted-birth fencing
+  still precedes the one native call. Ambiguous birth remains uncertain.
+- Runner ticks request observer cleanup with close(0) and retain the claim/host
+  until actual worker/helper exit, including timeouts. They do not claim thread
+  cancellation. The server owns its shared observer's existing shutdown lifetime.
+  Gate diagnostics are fixed WATCHER_RUNNING reasons without raw exception text.
+
+This is the internal gate interface. SUPPORTED_TOOLS, registry construction,
+HTTP routes and production adapter factories remain unchanged; watcher Start
+is still unavailable. Next integration must supply bounded preview/root binding,
+production server/runner observer factories and route wiring. Exact native
+ownership projection remains required before Start rollout; M6c owns graceful
+stop. The accepted external-start/check-to-import windows remain unchanged.
+Claude is authorized to build the read-only preview form against the merged
+schema and fixture contract routes in parallel, integrating after the real route.
+
+Verification on Windows/Python 3.11:
+
+- New gate file: 32 cases, using actual private ledger/observer/claim/log setup;
+  native birth is a no-child recorder. Existing runner tests exercise contained
+  fixture lifecycle. No real watcher is launched.
+- Final focused run: **238 passed, 2 deselected / 116.84s** across gate, fresh,
+  runner, job store, supervisor, registry, M4c wiring and tool-route files. The
+  two detached server-lifetime cases are explicitly deselected. An earlier
+  selection inadvertently included them and the host skipped both (238 passed,
+  2 skipped / 60.06s); no successful detached acceptance is claimed. No full
+  local suite was run.
+- **10/10 process-local guard mutants caught on assertions**: admission gate
+  removed (1 failure), admission consume removed (2), observation moved before
+  fsync (1), fresh permission leaked to maintenance (1), final compatibility
+  omitted (1), classification guard removed (5), runner gate removed (2), runner
+  consume removed (1), final claim/stop check omitted (2), premature claim release
+  during observer cleanup (1). The classification mutation admits four invalid
+  classifications; the malformed-seal case also catches a changed diagnostic.
+  No collection/setup errors are counted and source files are not mutated.
+- Explicit witnesses cover cached-stopped becoming present during fsync, DB-lock
+  expiry, two concurrent admissions, a ledger change during observation, real
+  authenticated GET during blocked admission, separate server/runner checks,
+  post-scan stop/generation/expiry, stalled cleanup and ambiguous native birth.
+- Diff check passes. Each changed file has its own commit. Fresh exact-head
+  peer review, both CI events and clean connector are required before merge.
+
+No production root/state/library, live watcher or desktop control is accessed.
