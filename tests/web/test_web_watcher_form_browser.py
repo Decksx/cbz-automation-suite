@@ -228,3 +228,40 @@ def test_a_condition_cycle_reads_as_switched_off_rather_than_hanging(console, pa
     page, sent = pages(session, "conditions", "Conditions", detail)
     assert not _visible(page, "p") and not _visible(page, "q")
     assert _preview(page, sent) == {"enabled": True}
+
+
+def test_the_watch_folder_is_shown_as_text_and_never_sent_back(watcher_page):
+    """The preview's watch_folder (contract #244) is display-only: rendered as
+    text even when it looks like markup, and absent from the run request,
+    which Start answers by rebuilding the root binding itself."""
+    page, _ = watcher_page
+    folder = "C:\\Comics\\<b>Intake</b>"
+    page.unroute("**/api/tools/watcher/preview")
+    page.route("**/api/tools/watcher/preview", lambda route: _json(route, {
+        "seal_digest": "1" * 64, "display": "fixture", "dry_run": False, "readonly": False,
+        "effects": ["service"], "stop": STOP, "watch_folder": folder}))
+    runs = []
+
+    def run(route):
+        runs.append(route.request.post_data_json)
+        _json(route, {"error": "CONFIRMATION_REQUIRED", "message": "fixture refusal", "details": {}}, status=409)
+    page.route("**/api/tools/watcher/runs", run)
+    page.click("#tool-preview")
+    expect(page.locator("#tool-watch-folder")).to_have_text(folder, timeout=SERVER_WORK_MS)
+    expect(page.locator("#tool-watch-folder-row")).to_be_visible()
+    assert page.locator("#tool-watch-folder b").count() == 0
+    page.check("#tool-confirm")
+    page.click("#tool-run")
+    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+    assert len(runs) == 1 and set(runs[0]) == {"params", "seal_digest", "confirm_normal_run"}
+    assert "watch_folder" not in runs[0]["params"]
+
+
+def test_a_preview_without_a_watch_folder_shows_no_folder_line(console, pages):
+    """Maintenance (and any other tool) previews carry no watch_folder."""
+    _, detail = _conditional_tool([])
+    session, _ = console
+    page, sent = pages(session, "conditions", "Conditions", detail)
+    _preview(page, sent)
+    expect(page.locator("#tool-command")).to_have_text("python -m conditions (fixture)")
+    assert not page.locator("#tool-watch-folder-row").is_visible()
