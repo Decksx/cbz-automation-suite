@@ -19,7 +19,8 @@ classification and the ``seal``, but no browser parameters. So one
   accepts after three separate checks:
 
   - **shape:** the arguments round-trip through the tool's own argparse parser
-    back to schema parameters, and ``build_argv`` reproduces them exactly;
+    back to schema parameters (omitted optional and inactive ones excluded),
+    and ``emit_argv`` reproduces them exactly;
   - **paths:** the path policy is re-run on the round-tripped values;
   - **intent:** the classification derived from those values equals the
     admitted one, so dropping ``--dry-run`` refuses as ``INTENT_CHANGED``.
@@ -46,7 +47,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple
 
-from .argv import ArgvError, build_argv, resolve_params
+from .argv import ArgvError, emit_argv, resolve_params, supplied_from_parsed
 from .config import REPO_ROOT
 from .jobs.launch_spec import FileSeal, LaunchSpec
 from .jobs.store import JobRefused, VerifiedRequest, _digest, _json
@@ -192,7 +193,7 @@ class LaunchRegistry:
         source, schema = self.entry_source(tool), self.schema_file(tool)
         return LaunchSpec(
             executable=interpreter,
-            arguments=PREFIX + tuple(build_argv(tool, values)),
+            arguments=PREFIX + tuple(emit_argv(tool, values)),
             cwd=REPO_ROOT,
             environment=self.environment(interpreter),
             files=(FileSeal("interpreter", interpreter, _sha256(interpreter)),
@@ -294,7 +295,7 @@ class LaunchRegistry:
                 namespace = parser.parse_args(rest)
         except SystemExit as exc:
             raise JobRefused("ARGV_ROUND_TRIP_FAILED") from exc
-        supplied = {}
+        parsed = {}
         for param in tool.params:
             if param.type == "fixed" or not hasattr(namespace, param.key):
                 continue
@@ -303,9 +304,12 @@ class LaunchRegistry:
                 value = str(value)
             elif isinstance(value, int) and not isinstance(value, bool) and param.type == "choice":
                 value = str(value)
-            supplied[param.key] = value
+            parsed[param.key] = value
+        # Omitted optional and inactive parameters are argparse defaults, not
+        # supplied values; see supplied_from_parsed.
+        supplied = supplied_from_parsed(tool, parsed, rest)
         values = self._values(tool, supplied)          # paths re-checked here
-        if list(PREFIX) + build_argv(tool, values) != arguments:
+        if list(PREFIX) + emit_argv(tool, values) != arguments:
             raise JobRefused("ARGV_ROUND_TRIP_FAILED")
 
         # Intent: the round trip proves a canonical build, not the admitted intent.
