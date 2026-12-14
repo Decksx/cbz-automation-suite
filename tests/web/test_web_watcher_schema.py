@@ -259,6 +259,11 @@ def _registry_cases(roots):
     yield {"resolver_comix_root": str(roots["library"] / "Comix"), "resolver_refresh": True}
     yield {"ai_decensor": True, "ai_decensor_archive_dir": f"  {roots['decensor_archive'] / 'originals'}  "}
     yield {"resolver_comix_root": "   "}
+    # Threshold endpoints in both JSON spellings, plus interior values: the
+    # parser reads every one back as a float, so emission must already be the
+    # float spelling or the reconstruct round trip refuses (codex-lead #8029).
+    for threshold in (0, 1, 0.0, 1.0, 0.5, 0.95, 0.99):
+        yield {"resolver_threshold": threshold}
 
 
 def test_the_registrys_own_resolve_and_path_check_chain_emits_the_argv(registry):
@@ -326,6 +331,15 @@ def test_launch_registry_reconstruct_round_trips_omitted_and_inactive_params(rec
         command = {"tool_id": "watcher", "seal": {"arguments": arguments, "files": files},
                    "kind": "service", "readonly": False, "dry_run": False, "effects": ["service"]}
         assert list(reg.reconstruct(command).arguments) == arguments, params
+
+
+@pytest.mark.parametrize("given,spelled", [(0, "0.0"), (1, "1.0"), (0.0, "0.0"), (1.0, "1.0"), (0.97, "0.97")])
+def test_a_threshold_has_one_spelling_whatever_json_type_it_arrived_as(given, spelled):
+    # The parser-equality tests can't see this: "1" and "1.0" parse to the same
+    # float. The emitted text is what the seal binds, so it's pinned directly.
+    argv = build_argv(TOOL, {"resolver_threshold": given})
+    assert argv[argv.index("--resolver-threshold") + 1] == spelled
+    assert build_argv(TOOL, {"resolver_threshold": given}) == build_argv(TOOL, {"resolver_threshold": float(given)})
 
 
 def test_an_inactive_parameter_still_resolves_its_default_for_the_seal():
