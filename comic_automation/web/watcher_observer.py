@@ -1,4 +1,4 @@
-"""Single-flight display observations and one-use fresh native absence proof.
+"""Single-flight display, fresh absence proof and bounded preview-root inputs.
 
 All potentially blocking root/native/scan/recheck operations run in one worker.
 Timeouts discard late results but retain the worker slot until actual exit.
@@ -9,12 +9,14 @@ pre-birth checking remain separate. No background polling is started.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import dataclass
+from pathlib import Path
 import threading
 import time
 
 from .jobs.launch_spec import WatcherStartBinding
 from .watcher_collect import collect_scan
-from .watcher_mutex import WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
+from .watcher_mutex import WatchRoot, WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
 
 BUDGET_SECONDS = 5.0
 CACHE_SECONDS = 5.0
@@ -24,11 +26,23 @@ _OBSERVATION_KEYS = frozenset({'state', 'owner', 'pid', 'job_id', 'display_comma
 _FRESH_REASONS = frozenset({'observation_unavailable', 'observation_in_progress',
     'observation_failed', 'observation_timeout', 'watcher_binding_invalid',
     'watcher_root_changed', 'watcher_not_absent', 'watcher_evidence_invalid',
-    'watcher_evidence_expired', 'watcher_evidence_used'})
+    'watcher_evidence_expired', 'watcher_evidence_used', 'watcher_root_unavailable'})
+
+
+@dataclass(frozen=True)
+class PreviewWatchRoot:
+    """Internal preview input, not native absence evidence or a launch capability.
+
+    Only watch_folder is the approved preview display field. The typed binding
+    remains internal to seal construction. Source/file sealing and admission
+    reconstruction are separate; this snapshot cannot authorize either start.
+    """
+    binding: WatcherStartBinding
+    watch_folder: str
 
 
 class FreshObservationRefused(RuntimeError):
-    """Fixed diagnostic for unavailable native proof, never raw exception text."""
+    """Fixed diagnostic for bounded observation/root input, never raw exceptions."""
     def __init__(self, reason):
         if reason not in _FRESH_REASONS:
             raise ValueError('Invalid fresh observation reason')
@@ -122,11 +136,16 @@ class WatcherObserver:
     monotonic deadline; a blocked root lookup cannot add more workers, and a
     delayed result cannot refresh the cache. Shutdown retains ownership until
     the actual worker exits rather than claiming a thread was cancelled.
+    root_reader/root_recheck are trusted dependencies for root-only preview
+    mode; operation retains its own observation dependencies. No method accepts
+    request-selected paths, callbacks or freshness flags.
     """
 
     def __init__(self, *, source=None, operation=observe, clock=time.monotonic,
-                 utcnow=lambda: datetime.now(timezone.utc).isoformat(), budget=BUDGET_SECONDS):
+                 utcnow=lambda: datetime.now(timezone.utc).isoformat(), budget=BUDGET_SECONDS,
+                 root_reader=read_watch_root, root_recheck=recheck_watch_root):
         self.source, self.operation, self.clock, self.utcnow = source, operation, clock, utcnow
+        self.root_reader, self.root_recheck = root_reader, root_recheck
         if not 0 < budget <= BUDGET_SECONDS:
             raise ValueError('Invalid observation budget')
         self.budget = budget
@@ -157,7 +176,7 @@ class WatcherObserver:
                 return unknown(str(exc))
         return self._wait_snapshot(deadline, completed, holder)
 
-    def _start_locked(self):
+    def _start_locked(self, *, root_only=False):
         """Reserve the common worker while _lock is held; never queue or replace live work."""
         if self._cancel.is_set():
             raise FreshObservationRefused('observation_unavailable')
@@ -167,7 +186,8 @@ class WatcherObserver:
         deadline = started + self.budget
         completed, holder = threading.Event(), []
         try:
-            self._thread = threading.Thread(target=self._run, args=(deadline, completed, holder),
+            self._thread = threading.Thread(target=self._run_root if root_only else self._run,
+                                            args=(deadline, completed, holder),
                                             name='watcher-observation', daemon=True)
             self._thread.start()
         except Exception:
@@ -175,6 +195,49 @@ class WatcherObserver:
             # reserved until the thread actually exits, for both consumers.
             raise FreshObservationRefused('observation_failed') from None
         return started, deadline, completed, holder
+
+    def bind_root(self) -> PreviewWatchRoot:
+        """Read/recheck the trusted root in the shared slot, without cache or scan.
+
+        No caller-supplied path, operation or DTO is accepted. This supplies
+        preview/seal inputs only, never mutex absence or admission authority.
+        Busy/late work retains the same worker slot as display and fresh modes.
+        """
+        with self._lock:
+            started, deadline, completed, holder = self._start_locked(root_only=True)
+        completed.wait(max(0, deadline - self.clock()))
+        with self._lock:
+            if self._cancel.is_set():
+                raise FreshObservationRefused('observation_unavailable')
+            if not holder or not started <= self.clock() < deadline:
+                raise FreshObservationRefused('observation_timeout')
+            value, reason = holder[0]
+            if reason is not None:
+                raise FreshObservationRefused(reason)
+            return value
+
+    def _run_root(self, deadline, completed, holder):
+        """Root-only worker: never publish into the display cache or run native scans."""
+        try:
+            value, reason = None, 'watcher_root_unavailable'
+            try:
+                root = self.root_reader(self.source)
+                if (type(root) is not WatchRoot or root.source != self.source
+                        or not isinstance(root.resolved, Path) or not root.resolved.is_absolute()
+                        or '\0' in str(root.resolved)):
+                    raise ValueError('Invalid trusted root')
+                binding = WatcherStartBinding(root.identity, root.mutex_name)
+                value = PreviewWatchRoot(binding, str(root.resolved))
+                reason = 'watcher_root_changed'
+                self.root_recheck(root)  # the final potentially blocking operation
+                reason = None
+            except Exception:
+                value = None  # fixed reason above, never raw path/exception text
+            with self._lock:
+                if self.clock() < deadline and not self._cancel.is_set():
+                    holder.append((value, reason))
+        finally:
+            completed.set()
 
     def _wait_snapshot(self, deadline, completed, holder):
         """Wait for this attempt's own result; an expired worker cannot publish it."""
