@@ -3,8 +3,11 @@
 Preview always goes to the real server, so the command shown is the registry's
 real launch for a real configured library root. Run requests are always
 intercepted, so no test here can admit a job or let a runner be born; the
-route tests (test_m4c_tool_routes.py) own the server side of /runs.
+route tests (test_m4c_tool_routes.py) own the server side of /runs. The status
+card's watcher request is routed too, so its real observer never runs here.
 """
+import json
+
 import pytest
 
 from comic_automation.web.tool_routes import _MESSAGES
@@ -34,10 +37,39 @@ def console(tmp_path):
         _reap(process)
 
 
+# On login main.js asks GET /api/watcher for the status card. Unrouted, this
+# server's default observer would read the real watcher source's WATCH_FOLDER
+# and probe the machine, which nothing here is about (codex-lead, #243). Every
+# page routes it, before its first navigation, to the fixed 12-key "can't tell"
+# DTO, and marks the reply so the check below can prove none reached the server.
+STATUS_MARK = "x-test-fixture"
+STATUS = {"state": "unknown", "owner": "unverified", "pid": None, "job_id": None, "display_command": None,
+          "identity_key": None, "scan_ok": False, "observed_at": None, "observed_via": [], "cached": False,
+          "age_ms": None, "reason": "observation_unavailable"}
+_status_replies = []
+
+
+@pytest.fixture(autouse=True)
+def _watcher_status_stays_isolated():
+    """After each test that opened a page, every watcher status reply must have
+    come from the route. Tests that open no page (none today) check nothing."""
+    _status_replies.clear()
+    yield
+    assert all(reply.headers.get(STATUS_MARK) == "1" for reply in _status_replies), \
+        "a watcher status request reached the real server"
+
+
 def _page(browser, session, **context):
     page = browser.new_context(**context).new_page()
+    page.on("response", lambda response: _status_replies.append(response)
+            if response.url.endswith("/api/watcher") else None)
+    page.route("**/api/watcher", lambda route: route.fulfill(
+        status=200, content_type="application/json", headers={STATUS_MARK: "1"}, body=json.dumps(STATUS)))
     page.goto(_login_url(session))
     expect(page.locator("#tool-title")).to_have_text("Library Maintenance", timeout=SERVER_WORK_MS)
+    # The card asks on load, so by now the route has answered at least once.
+    expect(page.locator("#watcher-state")).not_to_be_empty(timeout=SERVER_WORK_MS)
+    assert _status_replies, "the status card never asked, so isolation wasn't exercised"
     return page
 
 
