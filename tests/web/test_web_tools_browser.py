@@ -59,18 +59,56 @@ def _watcher_status_stays_isolated():
         "a watcher status request reached the real server"
 
 
-def _page(browser, session, **context):
+def _answer_status(route):
+    route.fulfill(status=200, content_type="application/json", headers={STATUS_MARK: "1"},
+                  body=json.dumps(STATUS))
+
+
+def _await_status(page, timeout_ms=SERVER_WORK_MS):
+    """Wait until a status reply has actually been recorded. The card's text
+    can't be the signal: it starts as "Not checked", which is already non-empty,
+    so a late reply would be missed (codex-lead, #245). Waiting on the page
+    also lets Playwright deliver the response event this list is fed by."""
+    for _ in range(max(1, timeout_ms // 50)):
+        if _status_replies:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the status card never got a reply, so isolation wasn't exercised")
+
+
+def _page(browser, session, answer=_answer_status, **context):
+    """Open the console. *answer* handles the routed status request; only the
+    late-reply witness replaces it."""
     page = browser.new_context(**context).new_page()
     page.on("response", lambda response: _status_replies.append(response)
             if response.url.endswith("/api/watcher") else None)
-    page.route("**/api/watcher", lambda route: route.fulfill(
-        status=200, content_type="application/json", headers={STATUS_MARK: "1"}, body=json.dumps(STATUS)))
+    page.route("**/api/watcher", answer)
     page.goto(_login_url(session))
     expect(page.locator("#tool-title")).to_have_text("Library Maintenance", timeout=SERVER_WORK_MS)
-    # The card asks on load, so by now the route has answered at least once.
-    expect(page.locator("#watcher-state")).not_to_be_empty(timeout=SERVER_WORK_MS)
-    assert _status_replies, "the status card never asked, so isolation wasn't exercised"
+    if answer is _answer_status:
+        _await_status(page)
     return page
+
+
+def test_a_late_status_reply_is_awaited_not_assumed(console, browser):
+    """The card's request is held in the route, so no reply exists yet while
+    the page already shows its tools and "Not checked". The wait must not
+    return until the held request is answered. The request never leaves the
+    route: it's answered from the fixture, never continued to the server."""
+    session, _ = console
+    held = []
+    page = _page(browser, session, answer=lambda route: held.append(route))
+    for _ in range(200):                         # the route handler runs asynchronously
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held and not _status_replies
+    expect(page.locator("#watcher-state")).to_have_text("Not checked")
+    with pytest.raises(AssertionError, match="never got a reply"):
+        _await_status(page, timeout_ms=500)
+    _answer_status(held[0])
+    _await_status(page)
+    expect(page.locator("#watcher-state")).to_have_text("Unknown", timeout=SERVER_WORK_MS)
 
 
 def _preview(page):
