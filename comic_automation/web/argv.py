@@ -30,8 +30,11 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
 
     ``fixed`` maps a ``fixed`` parameter's configuration ``source`` to its value;
     the browser can never supply one. Parameters inactive under ``when`` are
-    still resolved here, so the seal records the full effective set; the builder
-    decides what to emit.
+    still resolved here from their defaults, so the seal records the full
+    effective set; the builder decides what to emit. A value *supplied* for an
+    inactive parameter is refused (M6b contract, comic #237): dropping it
+    silently would let the operator believe a setting applied that the command
+    never carries.
     """
     fixed = fixed or {}
     known = {p.key for p in tool.params}
@@ -69,6 +72,10 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
             except SchemaError as exc:
                 raise ArgvError(str(exc)) from exc
         values[param.key] = value
+    for param in tool.params:
+        if param.key in supplied and not _active(param, values):
+            raise ArgvError(f"{tool.id}.{param.key}: applies only when {dict(param.get('when'))}; "
+                            "leave it out otherwise")
     return values
 
 
