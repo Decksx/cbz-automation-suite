@@ -170,3 +170,10 @@ def test_v2_still_checks_actual_source_bytes_after_matching_the_seal(spec):
     next(file.path for file in bound.files if file.role == "source").write_bytes(b"edited source")
     with pytest.raises(JobRefused, match="^LAUNCH_INPUT_CHANGED:source$"):
         reconstruct(admitted, lambda _: bound)
+
+
+@pytest.mark.parametrize('identity', [(1, 1), (123, 456), (2**128 - 1, 2**128 - 1)])
+def test_binding_key_matches_the_shared_read_only_mutex_projection(identity):
+    from comic_automation.web.watcher_mutex import mutex_name
+    key = mutex_name(identity)
+    assert WatcherStartBinding(identity, key).document()['identity_key'] == key
