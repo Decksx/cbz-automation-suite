@@ -39,8 +39,40 @@ def console(tmp_path, request):
         _reap(proc)
 
 
+# On login main.js asks GET /api/watcher for the status card. A disposable
+# console server answers it with its default observer, which reads the REAL
+# watcher source's WATCH_FOLDER and probes the machine (codex-lead, #243/#8171).
+# So every context this fixture opens routes that request, before any page can
+# navigate, to the fixed 12-key "can't tell" DTO, marked with STATUS_MARK.
+# Stubs a test installs itself take precedence and must carry the mark too.
+# After the test, every status reply must carry it (none reached a server), and
+# a test that loaded the console must have asked at least once (the isolation
+# was exercised). A test that deliberately reads the real route, against a
+# temporary root, requests the `real_watcher_status` fixture to opt out.
+STATUS_MARK = "x-test-fixture"
+STATUS = {"state": "unknown", "owner": "unverified", "pid": None, "job_id": None, "display_command": None,
+          "identity_key": None, "scan_ok": False, "observed_at": None, "observed_via": [], "cached": False,
+          "age_ms": None, "reason": "observation_unavailable"}
+
+
+def _is_status(url: str) -> bool:
+    return urllib.parse.urlsplit(url).path == "/api/watcher"
+
+
+def _isolate_watcher_status(context, seen: dict) -> None:
+    context.route(lambda url: _is_status(url), lambda route: route.fulfill(
+        status=200, content_type="application/json", headers={STATUS_MARK: "1"}, body=json.dumps(STATUS)))
+    context.on("request", lambda req: seen["asked"].append(req.url) if _is_status(req.url) else None)
+    context.on("response", lambda res: seen["marks"].append(res.headers.get(STATUS_MARK) == "1")
+               if _is_status(res.url) else None)
+    context.on("response", lambda res: seen["sessions"].append(res.url)
+               if urllib.parse.urlsplit(res.url).path == "/api/session" else None)
+
+
 @pytest.fixture
 def browser(request, monkeypatch):
+    isolate = "real_watcher_status" not in request.fixturenames
+    seen = {"asked": [], "marks": [], "sessions": []}
     with sync_api.sync_playwright() as p:
         try:
             # Explicit automation enables the read-only CDP switch inspection.
@@ -58,9 +90,15 @@ def browser(request, monkeypatch):
             def observed_context(*args, **kwargs):
                 context = new_context(*args, **kwargs)
                 evidence.attach(context)
+                if isolate:
+                    _isolate_watcher_status(context, seen)
                 return context
             monkeypatch.setattr(b, 'new_context', observed_context)
             yield b
+            if isolate:
+                assert all(seen["marks"]), "a watcher status request reached a real server"
+                assert not seen["sessions"] or seen["asked"], \
+                    "the console loaded but never asked for watcher status, so isolation wasn't exercised"
         finally:
             b.close()
 
