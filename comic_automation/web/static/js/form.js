@@ -3,7 +3,11 @@
 // server, which is the only authority on what runs. All text goes through h().
 import { h } from "./h.js";
 
-const GROUP_LEGENDS = { sanitizer: "Sanitizer options" };
+const GROUP_LEGENDS = {
+  sanitizer: "Sanitizer options",
+  resolver: "Series resolver options",
+  decensor: "AI decensor options",
+};
 
 // Server refusal codes (path_policy.py, launch_registry.py) in plain words. A
 // code this table doesn't know is still shown, so a new refusal is never silent.
@@ -56,6 +60,7 @@ const RENDERERS = {
       ...helpAndError(param.key, param.help)), () => select.value];
   },
   multi_choice(param, value) {
+    if (param.ordered) return orderedChoice(param, value);
     const chosen = new Set(value || []);
     const boxes = param.choices.map((choice) => {
       const box = h("input", { type: "checkbox", id: `${fieldId(param.key)}-${choice}`, value: choice });
@@ -91,10 +96,45 @@ const RENDERERS = {
 };
 RENDERERS.number = RENDERERS.int;
 
+// An ordered choice (the watcher's Camelia stages) is a row of numbered
+// selects, as in the Tk launcher: the list is read in stage order and ends at
+// the first empty stage, so a later pick after a gap is not sent. Nothing
+// picked reads as undefined, which drops the key and lets the server apply the
+// schema default: an explicit empty list is a refusal, not "use the default"
+// (M6b contract, ai_decensor_models). Repeats are sent as chosen; the server
+// refuses them rather than the page quietly de-duplicating.
+function orderedChoice(param, value) {
+  const slots = param.max ?? param.choices.length;
+  const selects = Array.from({ length: slots }, (_, i) => {
+    const select = h("select", { id: `${fieldId(param.key)}-${i + 1}` },
+      h("option", { value: "" }, "(none)"),
+      param.choices.map((choice) => h("option", { value: choice }, choice)));
+    select.value = (value || [])[i] ?? "";
+    return select;
+  });
+  const fieldset = h("fieldset", { class: "field choices ordered", id: fieldId(param.key),
+    "aria-describedby": described(param.key, true) },
+  h("legend", {}, param.label),
+  selects.map((select, i) => h("span", { class: "choice" },
+    h("label", { for: select.id }, `Stage ${i + 1}`), select)),
+  ...helpAndError(param.key, param.help || "Stages run in this order and stop at the first empty one."));
+  function read() {
+    const picked = [];
+    for (const select of selects) {
+      if (select.value === "") break;
+      picked.push(select.value);
+    }
+    return picked.length ? picked : undefined;
+  }
+  return [fieldset, read];
+}
+
 // Builds the form for one schema. Throws on a parameter type it can't render,
 // so the page reports an unusable tool instead of silently dropping a setting.
 export function buildForm(schema, defaults) {
   const readers = new Map();
+  const elements = new Map();
+  const conditions = new Map();     // key -> its schema `when`, for settings that have one
   const loose = [];
   const groups = new Map();
   for (const param of schema.params) {
@@ -102,6 +142,8 @@ export function buildForm(schema, defaults) {
     if (!render) throw new Error(`setting "${param.key}" has a type this page can't show (${param.type})`);
     const [element, read] = render(param, defaults[param.key]);
     readers.set(param.key, read);
+    elements.set(param.key, element);
+    if (param.when) conditions.set(param.key, param.when);
     if (param.group) {
       if (!groups.has(param.group)) groups.set(param.group, []);
       groups.get(param.group).push(element);
@@ -109,9 +151,40 @@ export function buildForm(schema, defaults) {
       loose.push(element);
     }
   }
-  const element = h("div", { class: "tool-fields" }, loose,
-    [...groups].map(([name, elements]) =>
-      h("fieldset", { class: "group" }, h("legend", {}, GROUP_LEGENDS[name] || name), elements)));
+  const groupSets = [...groups].map(([name, members]) =>
+    [h("fieldset", { class: "group" }, h("legend", {}, GROUP_LEGENDS[name] || name), members), members]);
+  const element = h("div", { class: "tool-fields" }, loose, groupSets.map(([set]) => set));
+
+  // A setting with a `when` applies only while every named setting has that
+  // value (Tk greys out the resolver and decensor options the same way). The
+  // server refuses a value for a setting that doesn't apply, so an inactive
+  // setting is hidden and left out of values(), never sent as a stale default.
+  //
+  // `path` holds only the settings on the current chain of conditions, never
+  // the siblings already checked: two conditions can share a dependency (d
+  // needs a and b, b needs a) without that being a cycle (codex-lead, #243).
+  // A real cycle can never be satisfied, so it reads as inactive. The schema
+  // loader checks condition names and value types but not cycles, so this
+  // guard is what stops a cyclic schema recursing forever.
+  function active(key, path = new Set()) {
+    const when = conditions.get(key);
+    if (!when) return true;
+    if (path.has(key)) return false;
+    const deeper = new Set(path).add(key);
+    return Object.entries(when).every(([other, expected]) =>
+      readers.has(other) && active(other, deeper) &&
+      JSON.stringify(readers.get(other)()) === JSON.stringify(expected));
+  }
+
+  function refresh() {
+    for (const key of conditions.keys()) elements.get(key).hidden = !active(key);
+    for (const [set, members] of groupSets) set.hidden = members.every((member) => member.hidden);
+  }
+  // Browsers fire both events for checkboxes and selects; either alone would
+  // do today. Both are kept so a control that only fires one still refreshes.
+  element.addEventListener("change", refresh);
+  element.addEventListener("input", refresh);
+  refresh();
 
   function clearErrors() {
     for (const error of element.querySelectorAll(".field-error")) {
@@ -137,12 +210,17 @@ export function buildForm(schema, defaults) {
       error.hidden = false;
       const control = element.querySelector(`#${CSS.escape(fieldId(key))}`);
       control.setAttribute("aria-invalid", "true");
-      first ??= control.matches("fieldset") ? control.querySelector("input") : control;
+      first ??= control.matches("fieldset") ? control.querySelector("input, select") : control;
     }
     first?.focus();
     return unplaced;
   }
 
-  const values = () => Object.fromEntries([...readers].map(([key, read]) => [key, read()]));
+  // Only settings that apply, and only those with a value: a reader returns
+  // undefined to mean "leave this key out" (an ordered choice with nothing picked).
+  const values = () => Object.fromEntries([...readers]
+    .filter(([key]) => active(key))
+    .map(([key, read]) => [key, read()])
+    .filter(([, value]) => value !== undefined));
   return { element, values, showErrors, clearErrors };
 }

@@ -76,6 +76,12 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     mode.textContent = writes ? "NORMAL RUN: CHANGES FILES" : "DRY RUN: CHANGES NOTHING";
     mode.className = writes ? "pill warn" : "pill ok";
     $("tool-command").textContent = response.display;
+    // The watcher preview names the folder it will watch (M6b contract, #244):
+    // shown as text only, and never sent back, since Start rebuilds the root
+    // binding itself. Other tools' previews have no such field.
+    const folder = typeof response.watch_folder === "string" ? response.watch_folder : "";
+    $("tool-watch-folder").textContent = folder;
+    $("tool-watch-folder-row").hidden = folder === "";
     $("tool-stop").textContent = writes
       ? `Once it starts, this run can't be stopped from the console. ${response.stop?.reason ?? ""}`.trim()
       : "A dry run reports what it would change and changes nothing.";
