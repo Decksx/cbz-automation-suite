@@ -14,6 +14,7 @@
       <p class="brand">CBZ Console</p>
       <ul>
         <li><a href="/" aria-current="page">Dashboard</a></li>
+        <li><a href="#watcher-heading">Watcher</a></li>
         <li><a href="#tools-heading">Run a tool</a></li>
         <li><a href="#jobs-heading">Jobs</a></li>
       </ul>
@@ -25,6 +26,17 @@
         <span id="who" class="pill">Connecting…</span>
       </header>
       <p id="notice" class="notice" role="alert" hidden></p>
+      <section id="watcher" class="card" aria-labelledby="watcher-heading" aria-busy="false">
+        <div class="jobs-toolbar">
+          <h2 id="watcher-heading">Watcher <span id="watcher-state" class="pill">Not checked</span></h2>
+          <button id="watcher-refresh" type="button" disabled>Check now</button>
+        </div>
+        <p id="watcher-status" class="hint" role="status">Sign in to check the watcher.</p>
+        <p id="watcher-notice" class="notice" role="alert" hidden></p>
+        <p id="watcher-history" class="hint" hidden></p>
+        <dl id="watcher-facts" class="facts"></dl>
+        <p class="hint">Read-only: starting and stopping the watcher from here comes later.</p>
+      </section>
       <section id="tools" class="card" aria-labelledby="tools-heading" aria-busy="false">
         <h2 id="tools-heading">Run a tool</h2>
         <p id="tools-status" class="hint" role="status">Sign in to load the tools.</p>
