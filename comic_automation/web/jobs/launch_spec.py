@@ -1,8 +1,10 @@
-"""Internal reconstructed launch seals; no browser parameters or production adapter.
+"""Trusted launch seals for native runner reconstruction, not browser parameters.
 
-M4 owns the trusted registry which constructs these values. This module checks
-the reconstructed command and hashes the interpreter, source and registry again
-immediately before birth. The accepted check-to-import window remains open.
+The trusted registry constructs these values. This module checks the
+reconstructed command and hashes the interpreter, source and registry again
+before birth. M6b's watcher-only v2 seal also binds physical root identity;
+that binding is not fresh absence evidence or permission to launch. The
+accepted check-to-import window remains open.
 """
 from __future__ import annotations
 
@@ -26,6 +28,51 @@ class FileSeal:
 
 
 @dataclass(frozen=True)
+class WatcherStartBinding:
+    """Immutable root fingerprint for a watcher-only seal, without I/O.
+
+    The registry must obtain this identity from its trusted root reader. This
+    value neither observes the root nor proves mutex/process absence; separate
+    fresh admission and pre-birth checks remain necessary.
+    """
+    root_identity: tuple[int, int]
+    identity_key: str
+
+    def __post_init__(self):
+        self._validate()
+
+    def _validate(self) -> None:
+        if (type(self.root_identity) is not tuple or len(self.root_identity) != 2
+                or any(type(part) is not int or not 0 < part < 2**128 for part in self.root_identity)):
+            raise JobRefused("INVALID_WATCHER_START_BINDING")
+        device, inode = self.root_identity
+        if (type(self.identity_key) is not str
+                or self.identity_key != f"Global\\CBZWatcher-{device:x}-{inode:x}"):
+            raise JobRefused("INVALID_WATCHER_START_BINDING")
+
+    def document(self) -> dict:
+        """Return a fresh JSON projection with the contract's exact four keys."""
+        self._validate()
+        return dict(version=1, root_identity=list(self.root_identity),
+                    identity_key=self.identity_key, policy="watcher-start-v1")
+
+    @classmethod
+    def from_document(cls, document) -> WatcherStartBinding:
+        """Decode only the fixed v2 seal member, copying its mutable JSON list.
+
+        Decoding authenticates neither the command nor this identity. The
+        caller still needs ledger/seal verification and trusted reconstruction.
+        """
+        if (type(document) is not dict
+                or set(document) != {"version", "root_identity", "identity_key", "policy"}
+                or type(document["version"]) is not int or document["version"] != 1
+                or document["policy"] != "watcher-start-v1"
+                or type(document["root_identity"]) is not list):
+            raise JobRefused("INVALID_WATCHER_START_BINDING")
+        return cls(tuple(document["root_identity"]), document["identity_key"])
+
+
+@dataclass(frozen=True)
 class LaunchSpec:
     """Trusted registry output, never deserialized from an immutable command.
 
@@ -33,6 +80,8 @@ class LaunchSpec:
     Only wait-for-natural-exit stop policy is implemented here; M4 must supply
     an accepted interruption gate before any user-requested stop is delivered.
     outcome_id binds the registry's mapper identity into the immutable seal.
+    A typed watcher_start adds the v2 root binding and requires the canonical
+    watcher invocation/mapper. All other specs retain the exact v1 wire shape.
     """
     executable: Path
     arguments: tuple[str, ...]
@@ -42,6 +91,7 @@ class LaunchSpec:
     outcome_id: str
     outcome_mapper: Callable[[int], str]
     stop_policy: str = "wait"
+    watcher_start: WatcherStartBinding | None = None
 
     def __post_init__(self):
         # Freeze the explicit environment so a registry-owned mutable dictionary
@@ -67,13 +117,28 @@ class LaunchSpec:
                 or not isinstance(self.outcome_id, str) or not 1 <= len(self.outcome_id) <= 256
                 or not callable(self.outcome_mapper) or self.stop_policy != "wait"):
             raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
-        return dict(version=1, executable=str(self.executable), arguments=list(self.arguments),
+        watcher = self.arguments[:4] == ("-X", "utf8", "-m", "scripts.cbz_watcher")
+        if self.watcher_start is None:
+            if watcher or self.outcome_id == "watcher-exit-v1":
+                raise JobRefused("WATCHER_START_BINDING_REQUIRED")
+        elif (type(self.watcher_start) is not WatcherStartBinding or not watcher
+                or self.outcome_id != "watcher-exit-v1"):
+            raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
+        document = dict(version=1, executable=str(self.executable), arguments=list(self.arguments),
             cwd=str(self.cwd), environment=dict(self.environment), stop_policy=self.stop_policy,
             outcome_id=self.outcome_id, files=[dict(role=f.role, path=str(f.path), sha256=f.sha256)
                                              for f in sorted(self.files, key=lambda f: f.role)])
+        if self.watcher_start is not None:
+            document.update(version=2, watcher_start=self.watcher_start.document())
+        return document
 
     def validate(self, command: dict) -> None:
         """Bind reconstruction to the ledger seal and rehash actual input bytes."""
+        if self.watcher_start is not None and (
+                command.get("tool_id") != "watcher" or command.get("kind") != "service"
+                or command.get("readonly") is not False or command.get("dry_run") is not False
+                or command.get("effects") != ["service"]):
+            raise JobRefused("WATCHER_START_CLASSIFICATION_CHANGED")
         if _json(self.seal_document()) != _json(command["seal"]):
             raise JobRefused("RECONSTRUCTED_LAUNCH_CHANGED")
         for sealed in self.files:
