@@ -24,7 +24,7 @@ class WatchRootRefused(RuntimeError):
 
 @dataclass(frozen=True)
 class WatchRoot:
-    """Internal root binding; paths must not be serialized into the public DTO."""
+    """Internal root binding; never expose its paths in the M6a status DTO."""
 
     source: Path | None
     supplied: Path
