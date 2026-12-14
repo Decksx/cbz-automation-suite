@@ -179,18 +179,22 @@ _SCHEMA = (
 class JobStore:
     """Store/admission service using one pinned home and no fallback database.
 
-    ``verifier`` and ``watcher_observation`` are trusted server dependencies,
-    not request parameters. None means unavailable. A missing watcher observer
-    blocks writing tasks and services, while read-only tasks remain compatible.
+    ``verifier`` and both observer dependencies are trusted server inputs, never
+    request parameters. ``watcher_observation`` retains the legacy compatibility
+    policy. Only a verified watcher service can select ``watcher_start_observer``
+    for fresh absence after command I/O; it grants no rights to other tools.
+    None means unavailable. Read-only tasks retain their existing compatibility.
     """
     def __init__(self, state: state_dir.StateDir, *, verifier: Callable | None = None,
                  watcher_observation: Callable[[], bool | None] | None = None,
+                 watcher_start_observer=None,
                  clock_ms: Callable[[], int] | None = None, lock_timeout: float = 5.0):
         self.path, self.identity = state.path, state.identity
         if (type(lock_timeout) not in (int, float) or not math.isfinite(lock_timeout)
                 or not 0 <= lock_timeout <= 60):
             raise JobRefused("INVALID_LOCK_TIMEOUT")
         self.verifier, self.watcher_observation = verifier, watcher_observation
+        self.watcher_start_observer = watcher_start_observer
         self.clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.lock_timeout = lock_timeout
         with self._home(initialize=True), self._write() as db:
@@ -352,8 +356,13 @@ class JobStore:
             raise JobRefused("INVALID_VERIFIED_REQUEST")
         seal = _json(dict(request.seal))
         effects = _json(list(request.effects))
+        # Only the registry-verified watcher service may use fresh absence.
+        # Decode the same immutable snapshot that command.json will carry.
+        from . import watcher_gate
+        binding = watcher_gate.binding_for(request, json.loads(seal)) if request.tool_id == 'watcher' else None
         with self._home():
-            watcher = self.watcher_observation() if self.watcher_observation else None
+            watcher = False if binding is not None else (
+                self.watcher_observation() if self.watcher_observation else None)
             with dal.connection_scope(self.database, readonly=True) as db:
                 self._compatible(self._active(db), request, watcher)
             now = self.clock_ms()
@@ -381,11 +390,17 @@ class JobStore:
             if (home / "command.json").read_bytes() != payload:
                 raise JobRefused("COMMAND_READBACK_MISMATCH")
             self._check_job(job_id)
+            # All command fsync/readback/privacy work precedes fresh evidence.
+            # The OS admission exclusion remains held; no DB write transaction
+            # spans root/native/scan/recheck operations.
+            proof = watcher_gate.fresh_proof(self.watcher_start_observer, binding) if binding is not None else None
             with self._write() as db:
                 self._compatible(self._active(db), request, watcher)
                 committed_at = self._time(db)
                 if committed_at < now:
                     raise JobRefused("CLOCK_MOVED_BACKWARD")
+                if binding is not None:
+                    watcher_gate.consume(proof, binding)
                 db.execute("""INSERT INTO jobs(job_id,nonce,tool_id,operator,kind,readonly,dry_run,effects_json,
                     seal_json,seal_digest,command_digest,state,state_version,admitted_ms,claim_deadline_ms,updated_ms)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,'admitted',1,?,?,?)""",
@@ -501,6 +516,18 @@ class JobStore:
                 payload = stream.read(MAX_COMMAND_BYTES + 1)
             self._check_job(claim.job_id)
             return self._command_document(row, payload)
+
+    def check_before_create(self, claim: RunnerClaim, version: int) -> None:
+        """Refence home, live claim generation and stop intent after fresh I/O.
+
+        This reads no command/source hashes. Final reconstruction precedes the
+        fresh scan; the runner consumes its deadline after this final identity
+        check and immediately before attempted-birth fencing.
+        """
+        with self._home(job_id=claim.job_id), dal.connection_scope(self.database, readonly=True) as db:
+            row = self._claimed_row(db, claim, version, 'claimed')
+            if row['stop_requested_ms'] is not None:
+                raise JobRefused('STOP_REQUESTED_BEFORE_BIRTH')
 
     def _command_document(self, row, payload: bytes) -> dict:
         """Bind a bounded command read to all immutable fields, also at finality."""
