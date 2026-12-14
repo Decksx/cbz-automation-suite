@@ -15,7 +15,7 @@ import threading
 
 import pytest
 
-from test_web_browser_smoke import browser, _login_url  # noqa: F401
+from test_web_browser_smoke import browser, _login_url, STATUS_MARK  # noqa: F401
 from test_web_server import _start, _wait_for_session, _reap
 from web_support import private_dir
 
@@ -63,8 +63,16 @@ def _page(browser, session, replies):
 
 
 def _json(body, status=200):
+    # Marked like the shared browser fixture's own stub, whose check requires
+    # every status reply in an isolated test to carry the mark.
     return lambda route: route.fulfill(status=status, content_type="application/json",
-                                       body=json.dumps(body))
+                                       headers={STATUS_MARK: "1"}, body=json.dumps(body))
+
+
+@pytest.fixture
+def real_watcher_status():
+    """Opts a test out of the shared browser fixture's status routing. Only the
+    real-route tests use it: their server is in-process on a temporary root."""
 
 
 def _settled(page):
@@ -193,7 +201,8 @@ REAL_ROUTE_CASES = [
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows mutex and root identity")
 @pytest.mark.parametrize("scan,label,detail", REAL_ROUTE_CASES, ids=["stopped", "running", "unverified", "unknown"])
-def test_the_card_reads_the_real_route_from_a_completed_observation(wired, browser, scan, label, detail):
+def test_the_card_reads_the_real_route_from_a_completed_observation(real_watcher_status, wired, browser,
+                                                                     scan, label, detail):
     """No stub: GET /api/watcher goes through the real Host/session/browser-key
     gates to the production observer, which reads the temporary root, opens its
     (absent) mutex and rechecks the root. The answer must be a completed
@@ -248,7 +257,7 @@ def test_a_check_in_flight_is_labelled_and_cannot_overlap(console, browser):
         page.evaluate("document.getElementById('watcher-refresh').click()")
         page.wait_for_timeout(300)
         assert len(calls) == 2
-        held[0].fulfill(status=200, content_type="application/json",
+        held[0].fulfill(status=200, content_type="application/json", headers={STATUS_MARK: "1"},
                         body=json.dumps(dict(RUNNING, cached=True)))
         _settled(page)
         expect(page.locator("#watcher-state")).to_have_text("Running")
