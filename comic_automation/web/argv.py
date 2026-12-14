@@ -53,6 +53,11 @@ def resolve_params(tool: Tool, supplied: Mapping[str, Any],
             value = fixed[source]
         elif param.key in supplied:
             value = supplied[param.key]
+            if param.type == "path" and param.get("optional") and isinstance(value, str):
+                # Tk trims folder fields and passes nothing for a blank one, so
+                # an optional path is trimmed and a blank one means "omit" (the
+                # tool keeps its own default), never an empty argument.
+                value = value.strip() or None
         elif "default" in param.raw:
             value = param.raw["default"]
         elif param.get("optional"):
@@ -84,6 +89,29 @@ def _active(param: Param, values: Mapping[str, Any]) -> bool:
     return when is None or all(values.get(k) == v for k, v in when.items())
 
 
+def supplied_from_parsed(tool: Tool, parsed: Mapping[str, Any], arguments: list[str]) -> dict[str, Any]:
+    """Turn a parser's namespace values back into what was originally supplied.
+
+    argparse fills in a default for every option, including ones the command
+    deliberately left out, so taking the namespace verbatim would turn an
+    omitted optional path into the tool's own default and an inactive option
+    into a supplied value. The round trip would then emit arguments the sealed
+    command never had, or refuse it. So a parameter is kept only if it is
+    active under ``when`` and, for an optional parameter, its flag actually
+    appears in ``arguments`` (M6b contract, comic #237: preserve omission).
+    """
+    out: dict[str, Any] = {}
+    for param in tool.params:
+        if param.key not in parsed:
+            continue
+        if not _active(param, parsed):
+            continue
+        if param.get("optional") and param.emit.flag is not None and param.emit.flag not in arguments:
+            continue
+        out[param.key] = parsed[param.key]
+    return out
+
+
 def _scalar(value: Any) -> str:
     return value if isinstance(value, str) else repr(value) if isinstance(value, float) else str(value)
 
@@ -101,7 +129,18 @@ def _list_values(param: Param, value: list[str]) -> list[str]:
 def build_argv(tool: Tool, supplied: Mapping[str, Any],
                fixed: Mapping[str, str] | None = None) -> list[str]:
     """Build ``["-m", module, (subcommand), ...]`` for the supplied parameters."""
-    values = resolve_params(tool, supplied, fixed)
+    return emit_argv(tool, resolve_params(tool, supplied, fixed))
+
+
+def emit_argv(tool: Tool, values: Mapping[str, Any]) -> list[str]:
+    """Emit the argv for values that :func:`resolve_params` already produced.
+
+    For trusted callers (the launch registry) that hold resolved and
+    path-checked values. Those values include every inactive default, so
+    passing them back through ``resolve_params`` would read them as supplied
+    and refuse them (codex-lead, comic #238). Browser input goes through
+    :func:`build_argv`, never straight here.
+    """
     argv = ["-m", tool.module]
     if tool.subcommand:
         argv.append(tool.subcommand)
