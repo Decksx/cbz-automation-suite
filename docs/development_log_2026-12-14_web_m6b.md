@@ -263,3 +263,35 @@ The final normal run and all three controls were repeated after that correction.
 Temporary fixture admissions/real watcher launches are not part of this unit.
 Require Claude's independent exact-head review and full CI plus clean connector;
 if gates are pending, send a HANDOFF assigning the next check explicitly.
+
+
+## 2026-12-15: default source and module origin follow-up
+
+Claude approved #248 at 3c45279 (7747813912): 117 focused passes and 7/9
+mutation checks caught. The two survivors are layered by outcome_id checking
+and seal_document validation. Claude owns the next CI/connector check and
+pinned merge, so that approved candidate is left unchanged.
+
+This separate follow-up addresses the two source-provenance notes before
+registry wiring. config.WATCHER_SOURCE is the single trusted default consumed
+by literal discovery and the bounded observer result. The pure composer now
+requires the sealed source to equal cwd/scripts/cbz_watcher.py, since its
+fixed -m invocation resolves under cwd. A template sealed for another module
+location refuses with WATCHER_PREVIEW_SOURCE_CHANGED. No resolving/stat/hash
+work is added to composition; the registry still needs fresh seals and bounded
+root rechecks. Symlink/import-hook/source-change races are not made atomic.
+
+Tests: 180 passed /5.82s across preview, root binding, seals, observers, registry
+and config. Three added cases prove wrong-cwd refusal, shared default-source
+parity without reading the actual default, and a harmless contained fixture
+module whose printed __file__ equals the sealed source. It runs only temporary
+code under the inherited Job Object with a minimal environment, no real watcher
+or detached process. Existing fixture no-default/no-native tripwires remain.
+Two process-local controls are caught on assertions: cwd guard removed (1),
+observer default-source drift (2). No full local suite or live library access.
+
+This is a stacked source prerequisite, not preview route or Start enablement.
+After #248 merges, rebase/retarget onto actual master with delta parity and
+request fresh exact-head review, both CI events and clean connector. Registry
+preview/reconstruction, effective-default paths, HTTP/factories and ownership
+remain the next integration. Do not move the parent's approved head for this.
