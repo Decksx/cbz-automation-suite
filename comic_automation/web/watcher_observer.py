@@ -15,7 +15,7 @@ import threading
 import time
 
 from .jobs.launch_spec import WatcherStartBinding
-from .config import REPO_ROOT
+from .config import WATCHER_SOURCE
 from .watcher_collect import collect_scan
 from .watcher_mutex import WatchRoot, WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
 
@@ -229,7 +229,7 @@ class WatcherObserver:
                         or '\0' in str(root.resolved)):
                     raise ValueError('Invalid trusted root')
                 binding = WatcherStartBinding(root.identity, root.mutex_name)
-                source = self.source if self.source is not None else REPO_ROOT / 'scripts' / 'cbz_watcher.py'
+                source = self.source if self.source is not None else WATCHER_SOURCE
                 value = PreviewWatchRoot(binding, str(root.resolved), source)
                 reason = 'watcher_root_changed'
                 self.root_recheck(root)  # the final potentially blocking operation
