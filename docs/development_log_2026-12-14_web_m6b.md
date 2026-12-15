@@ -223,3 +223,43 @@ Verification on Windows/Python 3.11, temporary source/intake fixtures only:
 
 Next: compose these inputs with source/file seals in the real preview/registry,
 production factories/routes and exact ownership before enabling watcher Start.
+
+
+## 2026-12-15: internal preview-spec composition
+
+Added compose_watcher_spec in web/watcher_preview.py. This pure internal step
+combines an unbound registry-owned watcher LaunchSpec with a bounded
+PreviewWatchRoot. The observer now carries its configured source filename in
+that private result (defaulting to the same fixed watcher source). The composer
+refuses a mismatched/missing source, other tool prefix, already-bound template,
+wrong outcome identity or non-wait policy. It keeps arguments/environment/file
+seals and installs the v2 physical binding and watcher-exit-v1 mapper. Exit 3
+and all other nonzero exits fail; zero succeeds. It performs no filesystem I/O.
+
+This is composition, not a completed preview registry/factory or endpoint.
+Callers still must freshly build and validate file seals, resolve effective
+default path roles, bind/recheck the root within the shared bounded worker,
+and perform independent fresh absence at admission and birth. Source filenames
+do not authenticate source bytes or close the accepted check-to-import window.
+SUPPORTED_TOOLS/routes remain unchanged; watcher Start stays unavailable.
+Real registry/HTTP/production wiring and exact ownership remain next.
+
+Final focused checks: 155 passed / 4.43s across preview-spec, root-binding,
+watcher seals, display/fresh observation and launch registry. New file: ten
+cases, including real temporary-root results, root replacement with unchanged
+source seals, changed source bytes preserving size/mtime, no-import/no-native
+tripwires and a no-I/O composer check. Three process-local controls are caught
+on intended assertions: source guard removed (1 failure), always-success mapper
+(1), producer source omitted (2 failures / 8 deselected). The final controls
+retain fixture-only sources; no full local suite or detached launch.
+
+Initial control correction: the source-omission control exposed a test lookup
+using the mutated result.source, which fell back to the default watcher source
+and root. That initial control performed source/root reads only, with no scan,
+write or process control. The test now takes its source from the sealed fixture
+and an autouse guard rejects every default/non-fixture source read before I/O.
+The final normal run and all three controls were repeated after that correction.
+
+Temporary fixture admissions/real watcher launches are not part of this unit.
+Require Claude's independent exact-head review and full CI plus clean connector;
+if gates are pending, send a HANDOFF assigning the next check explicitly.

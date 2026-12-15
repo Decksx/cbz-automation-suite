@@ -15,6 +15,7 @@ import threading
 import time
 
 from .jobs.launch_spec import WatcherStartBinding
+from .config import REPO_ROOT
 from .watcher_collect import collect_scan
 from .watcher_mutex import WatchRoot, WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
 
@@ -34,11 +35,12 @@ class PreviewWatchRoot:
     """Internal preview input, not native absence evidence or a launch capability.
 
     Only watch_folder is the approved preview display field. The typed binding
-    remains internal to seal construction. Source/file sealing and admission
-    reconstruction are separate; this snapshot cannot authorize either start.
+    and source filename remain internal to seal construction. File sealing and
+    admission reconstruction are separate; this snapshot cannot authorize start.
     """
     binding: WatcherStartBinding
     watch_folder: str
+    source: Path | None = None
 
 
 class FreshObservationRefused(RuntimeError):
@@ -227,7 +229,8 @@ class WatcherObserver:
                         or '\0' in str(root.resolved)):
                     raise ValueError('Invalid trusted root')
                 binding = WatcherStartBinding(root.identity, root.mutex_name)
-                value = PreviewWatchRoot(binding, str(root.resolved))
+                source = self.source if self.source is not None else REPO_ROOT / 'scripts' / 'cbz_watcher.py'
+                value = PreviewWatchRoot(binding, str(root.resolved), source)
                 reason = 'watcher_root_changed'
                 self.root_recheck(root)  # the final potentially blocking operation
                 reason = None
