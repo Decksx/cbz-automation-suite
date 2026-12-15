@@ -80,6 +80,33 @@ def test_each_omitted_active_default_must_be_inside_its_own_role(inputs, key, tm
     assert exc.value.key == key
 
 
+@pytest.mark.parametrize("key,other_role", [
+    (key, role) for key in KEYS
+    for role in ("library", "quarantine", "decensor_archive")
+    if role != TOOL.param(key).get("role")
+])
+@pytest.mark.parametrize("mode", ["default", "explicit"])
+def test_an_existing_destination_in_another_role_is_refused(inputs, key, other_role, mode):
+    """An outside-every-root path cannot prove role separation. This path is
+    valid for another configured role, so accepting the union of roots fails
+    for every exposed path key, for omitted defaults and explicit values."""
+    from comic_automation.web.path_policy import check_path
+    parser, _, roots = inputs
+    wrong = Path(roots[other_role][0]) / "cross_role"
+    wrong.mkdir()
+    assert check_path(str(wrong), other_role, roots[other_role],
+                      must_exist=True, kind="dir") == str(wrong)
+    params = {"ai_decensor": True}
+    if mode == "default":
+        parser.set_defaults(**{key: wrong})
+    else:
+        params[key] = str(wrong)
+    with pytest.raises(PathRefused) as exc:
+        check_watcher_paths(TOOL, resolve_params(TOOL, params), parser, roots)
+    assert exc.value.code == "PATH_OUTSIDE_ROOTS:" + TOOL.param(key).get("role")
+    assert exc.value.key == key
+
+
 @pytest.mark.parametrize("bad", [None, "", "relative", True])
 def test_an_unavailable_or_invalid_default_is_not_treated_as_omission(inputs, bad):
     parser, _, roots = inputs
