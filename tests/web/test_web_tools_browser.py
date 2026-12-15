@@ -76,6 +76,36 @@ def _await_status(page, timeout_ms=SERVER_WORK_MS):
     raise AssertionError("the status card never got a reply, so isolation wasn't exercised")
 
 
+def _await_held(page, held, timeout_ms=SERVER_WORK_MS):
+    """Return the request a route is holding, once Playwright has delivered it.
+    A click sets aria-busy synchronously, but the route handler that appends
+    to *held* runs later, so busy alone doesn't mean the request is held yet.
+    Popping straight away failed CI on #248 with 'pop from empty list'."""
+    for _ in range(max(1, timeout_ms // 50)):
+        if held:
+            return held.pop()
+        page.wait_for_timeout(50)
+    raise AssertionError("the routed request never arrived")
+
+
+def test_a_held_request_is_awaited_not_assumed():
+    """No browser: the fake page delivers the held request only on its first
+    wait, as Playwright does when the handler runs after the click returns."""
+    held = []
+
+    class Page:
+        waits = 0
+
+        def wait_for_timeout(self, ms):
+            Page.waits += 1
+            if Page.waits == 1:
+                held.append("route")
+
+    assert _await_held(Page(), held) == "route" and held == []
+    with pytest.raises(AssertionError, match="never arrived"):
+        _await_held(Page(), held, timeout_ms=100)
+
+
 def _page(browser, session, answer=_answer_status, **context):
     """Open the console. *answer* handles the routed status request; only the
     late-reply witness replaces it."""
@@ -336,7 +366,7 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
             return calls;
         }""")
         assert calls == 0
-        held.pop().fulfill(status=202, json={"job_id": "01SLOW"})
+        _await_held(page, held).fulfill(status=202, json={"job_id": "01SLOW"})
         expect(page.locator("#tools-status")).to_have_text("Job 01SLOW started. It's open in Jobs below.")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "false")
         assert len(sent) == 6
@@ -358,7 +388,7 @@ def test_an_edit_during_a_pending_preview_discards_its_answer(console, browser):
         page.select_option("#tool-workers", "2")
         # Release before unrouting: Playwright 1.65 (CI) settles a pending route
         # itself on unroute, and a later continue_ raises "already handled".
-        held.pop().continue_()                                  # the real answer, for the old values
+        _await_held(page, held).continue_()                     # the real answer, for the old values
         page.unroute("**/api/tools/maintenance/preview")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
         expect(page.locator("#tools-status")).to_have_text(
