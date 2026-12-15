@@ -1019,6 +1019,14 @@ leave room for a light theme later.
 - Text contrast is at least WCAG AA 4.5:1, checked by a test over the token
   pairs (§12).
 
+**Operator decision, 2026-12-15.** David decided the console doesn't need
+screen-reader support or ADA (Americans with Disabilities Act) compliance.
+It's a single-operator tool. The items above stay, because they're cheap and
+they also help keyboard and zoom use. Screen-reader behaviour is no longer
+checked by hand, and a screen-reader problem isn't a release blocker. The
+`aria-live` region and `role="log"` stay as built, but nothing promises how
+a screen reader reads them.
+
 ## 12. Testing
 
 The existing suite runs on `windows-latest` with Python 3.11. The console
@@ -1142,8 +1150,11 @@ browser is downloaded.
 - **Guards proven load-bearing** (`CLAUDE.md`). Each security and validation
   guard is bypassed once and the named tests that should fail are recorded on
   the PR.
-- **Manual.** A checklist per frontend PR: keyboard-only pass, 200% zoom,
-  screen-reader spot check with NVDA.
+- **Manual.** A checklist per frontend PR: keyboard-only pass and 200% zoom.
+  The NVDA (NonVisual Desktop Access) screen-reader spot check was dropped
+  by the operator on 2026-12-15 (§11). David ran the M5 checklist on the
+  deployed console that day: keyboard navigation, focus and 200% zoom all
+  passed, with no issues found (swarm board task #255).
 
 ## 13. Desktop shortcut and rollout
 
