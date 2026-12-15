@@ -3,8 +3,11 @@
 Preview always goes to the real server, so the command shown is the registry's
 real launch for a real configured library root. Run requests are always
 intercepted, so no test here can admit a job or let a runner be born; the
-route tests (test_m4c_tool_routes.py) own the server side of /runs.
+route tests (test_m4c_tool_routes.py) own the server side of /runs. The status
+card's watcher request is routed too, so its real observer never runs here.
 """
+import json
+
 import pytest
 
 from comic_automation.web.tool_routes import _MESSAGES
@@ -34,11 +37,78 @@ def console(tmp_path):
         _reap(process)
 
 
-def _page(browser, session, **context):
+# On login main.js asks GET /api/watcher for the status card. Unrouted, this
+# server's default observer would read the real watcher source's WATCH_FOLDER
+# and probe the machine, which nothing here is about (codex-lead, #243). Every
+# page routes it, before its first navigation, to the fixed 12-key "can't tell"
+# DTO, and marks the reply so the check below can prove none reached the server.
+STATUS_MARK = "x-test-fixture"
+STATUS = {"state": "unknown", "owner": "unverified", "pid": None, "job_id": None, "display_command": None,
+          "identity_key": None, "scan_ok": False, "observed_at": None, "observed_via": [], "cached": False,
+          "age_ms": None, "reason": "observation_unavailable"}
+_status_replies = []
+
+
+@pytest.fixture(autouse=True)
+def _watcher_status_stays_isolated():
+    """After each test that opened a page, every watcher status reply must have
+    come from the route. Tests that open no page (none today) check nothing."""
+    _status_replies.clear()
+    yield
+    assert all(reply.headers.get(STATUS_MARK) == "1" for reply in _status_replies), \
+        "a watcher status request reached the real server"
+
+
+def _answer_status(route):
+    route.fulfill(status=200, content_type="application/json", headers={STATUS_MARK: "1"},
+                  body=json.dumps(STATUS))
+
+
+def _await_status(page, timeout_ms=SERVER_WORK_MS):
+    """Wait until a status reply has actually been recorded. The card's text
+    can't be the signal: it starts as "Not checked", which is already non-empty,
+    so a late reply would be missed (codex-lead, #245). Waiting on the page
+    also lets Playwright deliver the response event this list is fed by."""
+    for _ in range(max(1, timeout_ms // 50)):
+        if _status_replies:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the status card never got a reply, so isolation wasn't exercised")
+
+
+def _page(browser, session, answer=_answer_status, **context):
+    """Open the console. *answer* handles the routed status request; only the
+    late-reply witness replaces it."""
     page = browser.new_context(**context).new_page()
+    page.on("response", lambda response: _status_replies.append(response)
+            if response.url.endswith("/api/watcher") else None)
+    page.route("**/api/watcher", answer)
     page.goto(_login_url(session))
     expect(page.locator("#tool-title")).to_have_text("Library Maintenance", timeout=SERVER_WORK_MS)
+    if answer is _answer_status:
+        _await_status(page)
     return page
+
+
+def test_a_late_status_reply_is_awaited_not_assumed(console, browser):
+    """The card's request is held in the route, so no reply exists yet while
+    the page already shows its tools and "Not checked". The wait must not
+    return until the held request is answered. The request never leaves the
+    route: it's answered from the fixture, never continued to the server."""
+    session, _ = console
+    held = []
+    page = _page(browser, session, answer=lambda route: held.append(route))
+    for _ in range(200):                         # the route handler runs asynchronously
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held and not _status_replies
+    expect(page.locator("#watcher-state")).to_have_text("Not checked")
+    with pytest.raises(AssertionError, match="never got a reply"):
+        _await_status(page, timeout_ms=500)
+    _answer_status(held[0])
+    _await_status(page)
+    expect(page.locator("#watcher-state")).to_have_text("Unknown", timeout=SERVER_WORK_MS)
 
 
 def _preview(page):
