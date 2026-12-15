@@ -18,7 +18,7 @@ def _only_fixture_source(monkeypatch, tmp_path):
     from comic_automation.web import watcher_mutex
     original = watcher_mutex.watcher_watch_folder
     def read(source=None):
-        assert source is not None and Path(source).parent == tmp_path, 'non-fixture source read'
+        assert source is not None and Path(source).parent == tmp_path / 'scripts', 'non-fixture source read'
         return original(source)
     monkeypatch.setattr(watcher_mutex, 'watcher_watch_folder', read)
 
@@ -27,7 +27,9 @@ def _only_fixture_source(monkeypatch, tmp_path):
 def inputs(tmp_path):
     intake = tmp_path / 'Intake'
     intake.mkdir()
-    source = tmp_path / 'cbz_watcher.py'
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir()
+    source = scripts / 'cbz_watcher.py'
     source.write_text(f'WATCH_FOLDER = {str(intake)!r}\nraise AssertionError("imported")\n')
     interpreter, schema = tmp_path / 'python.exe', tmp_path / 'watcher.json'
     interpreter.write_bytes(b'fixture interpreter')
@@ -127,7 +129,7 @@ def test_composition_does_no_filesystem_work(inputs, monkeypatch):
 
 
 def test_default_source_filename_is_fixed_without_reading_default_source(inputs):
-    from comic_automation.web.config import REPO_ROOT
+    from comic_automation.web.config import WATCHER_SOURCE
     from comic_automation.web.watcher_mutex import read_watch_root
     template, _, _ = inputs
     fixture_source = next(f.path for f in template.files if f.role == 'source')
@@ -135,6 +137,50 @@ def test_default_source_filename_is_fixed_without_reading_default_source(inputs)
     observer = WatcherObserver(root_reader=lambda source: temporary, root_recheck=lambda value: None,
                                operation=lambda *a, **k: pytest.fail('native observation'))
     try:
-        assert observer.bind_root().source == REPO_ROOT / 'scripts' / 'cbz_watcher.py'
+        assert observer.bind_root().source == WATCHER_SOURCE
     finally:
         assert observer.close()
+
+
+def test_cwd_must_select_the_sealed_watcher_module(inputs):
+    template, root, _ = inputs
+    other = template.cwd / 'OtherRepo'
+    (other / 'scripts').mkdir(parents=True)
+    (other / 'scripts' / 'cbz_watcher.py').write_text('raise AssertionError("wrong module")')
+    with pytest.raises(JobRefused, match='WATCHER_PREVIEW_SOURCE_CHANGED'):
+        compose_watcher_spec(replace(template, cwd=other), root)
+
+
+def test_contained_fixture_module_launch_executes_the_sealed_source(inputs):
+    """A harmless temporary script, in the inherited Job Object; no real watcher."""
+    import subprocess
+    import sys
+    template, root, _ = inputs
+    (root.source.parent / '__init__.py').write_text('')
+    root.source.write_text('print(__file__)\n')
+    exe = Path(sys.executable)
+    files = tuple(FileSeal(f.role, exe if f.role == 'interpreter' else f.path,
+                           hashlib.sha256((exe if f.role == 'interpreter' else f.path).read_bytes()).hexdigest())
+                  for f in template.files)
+    template = replace(template, executable=exe, files=files,
+                       environment={'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONNOUSERSITE': '1'})
+    spec = compose_watcher_spec(template, root)
+    spec.validate(dict(tool_id='watcher', kind='service', readonly=False, dry_run=False,
+                       effects=['service'], seal=spec.seal_document()))
+    result = subprocess.run([str(spec.executable), *spec.arguments], cwd=spec.cwd,
+                            env=dict(spec.environment), capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()) == root.source
+
+
+def test_config_and_observer_share_the_default_source_without_reading_it(inputs, monkeypatch):
+    from comic_automation.web import config, watcher_observer
+    seen = []
+    def fake_read(path):
+        seen.append(path)
+        assert path == config.WATCHER_SOURCE
+        return b'WATCH_FOLDER = "fixture-only"'
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_bytes', fake_read)
+        assert config.watcher_watch_folder() == 'fixture-only'
+    assert seen == [watcher_observer.WATCHER_SOURCE]

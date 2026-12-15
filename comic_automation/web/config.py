@@ -25,6 +25,8 @@ from typing import Any, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPO_ROOT / "config" / "web_console.example.toml"
+# One trusted default for literal discovery and preview source provenance.
+WATCHER_SOURCE = REPO_ROOT / "scripts" / "cbz_watcher.py"
 # 0: a free port chosen by the OS at every start. Origin isolation does not
 # depend on it: browser pages use a random <label>.localhost host that is new
 # every run (see security.py), whatever the port. The launcher reads the port
@@ -183,7 +185,7 @@ def watcher_watch_folder(source: Path | None = None) -> str | None:
     contents are cached: repeated inspections parse once, but a source edit
     (even one preserving size and timestamps) cannot leave a stale watch root.
     """
-    path = source or REPO_ROOT / "scripts" / "cbz_watcher.py"
+    path = source or WATCHER_SOURCE
     try:
         return _watch_folder_literal(path.read_bytes())
     except OSError:

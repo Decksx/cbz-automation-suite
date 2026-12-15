@@ -36,6 +36,10 @@ def compose_watcher_spec(template: LaunchSpec, root: PreviewWatchRoot) -> Launch
     if (len(sources) != 1 or not isinstance(root.source, Path)
             or not root.source.is_absolute() or sources[0] != root.source):
         raise JobRefused("WATCHER_PREVIEW_SOURCE_CHANGED")
+    # -m resolves this module below cwd; sealing a different file cannot
+    # justify that invocation. Compare without following aliases or doing I/O.
+    if sources[0] != template.cwd / "scripts" / "cbz_watcher.py":
+        raise JobRefused("WATCHER_PREVIEW_SOURCE_CHANGED")
     # Validate the immutable fingerprint without reading a root or source file.
     root.binding.document()
     return replace(template, watcher_start=root.binding, outcome_id="watcher-exit-v1",
