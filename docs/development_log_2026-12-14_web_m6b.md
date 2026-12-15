@@ -168,3 +168,58 @@ Verification on Windows/Python 3.11:
   peer review, both CI events and clean connector are required before merge.
 
 No production root/state/library, live watcher or desktop control is accessed.
+
+## Bounded preview-root input unit (2026-12-14 UTC)
+
+Basis: master `442e1efd44763d28a38a9b86214bc14da03b1d8f`, after the form
+and the admission/pre-birth interface merged. Codex independently verifies that
+#243's parent is 193e8cf and its full tree equals reviewed c919365; both exact
+CI events passed and the connector is clean. The delayed approval question is
+already resolved by 7709220578. This unit continues the real preview backend.
+
+`WatcherObserver.bind_root()` accepts no request-selected path, operation or
+freshness flag. It reads the configured source/root and rechecks it in the same
+single-flight worker used by GET and fresh native absence. Root-only mode never
+probes the mutex or scans processes. A running watcher therefore does not by
+itself prevent reading the preview root. Busy work refuses rather than queuing;
+stalled root/source/recheck I/O retains the worker until actual exit. Root-only
+requests neither use nor change the display cache or its 12-key DTO.
+
+The immutable internal result `PreviewWatchRoot` contains a validated typed
+`WatcherStartBinding` and the approved display-only `watch_folder` string from
+the M1-resolved path. Only the latter belongs in the future preview response.
+This is not native absence evidence, console ownership or an admission grant.
+It has no consume/JSON-authority path. Consumers still need source/file sealing,
+consistent reconstruction, and independent admission/pre-birth observations.
+This unit does not create the LaunchRegistry/HTTP preview wiring or enable Start.
+
+The five-second budget covers this root read/recheck attempt. The caller checks
+its original deadline after worker publication; clock rollback, late result and
+shutdown cannot publish a binding to that caller. Source/root changes refuse.
+Failures use fixed root-unavailable/root-changed diagnostics without private
+exception text. Constructor root_reader/root_recheck are trusted dependencies
+for root-only mode; native observation retains its own operation dependency.
+
+Verification on Windows/Python 3.11, temporary source/intake fixtures only:
+
+- Focused regression: **221 passed / 13.60s** across root binding, observer,
+  fresh, start gates, routes, mutex and seal files. After test-only barrier and
+  no-I/O tripwire refinements, final root file: **29 passed / 1.78s**. No full
+  local suite, detached test or production root is used.
+- **7/7 process-local mutants caught** on assertions: root recheck removed
+  (2 failures), final use-site deadline removed (3), live worker slot bypassed
+  (2), fixed source mismatch ignored (1), root result put in display cache (1),
+  display cache substituted for root read (1), and delegated fresh-proof type
+  boundary removed (1). The last is the existing gate helper tested against the
+  new non-authoritative root result; it is not a new source change. No collection
+  errors count. Layered/defensive clauses are not claimed independently proven.
+- Witnesses cover real temporary root identity/recheck, immutable result, no
+  source import or native scan/probe, cache independence, shared saturation,
+  changed source/directory, missing/malformed root, closure, start exception after
+  thread birth, and expiry after worker publication. Stalled-I/O expiry uses an
+  explicit stage barrier before advancing the clock, not a scheduling race.
+- Diff check passes. Every changed file gets its own commit. Fresh exact-head
+  peer review, both CI events and clean connector remain required before merge.
+
+Next: compose these inputs with source/file seals in the real preview/registry,
+production factories/routes and exact ownership before enabling watcher Start.
