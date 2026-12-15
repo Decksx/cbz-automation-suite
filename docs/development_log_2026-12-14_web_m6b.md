@@ -295,3 +295,21 @@ After #248 merges, rebase/retarget onto actual master with delta parity and
 request fresh exact-head review, both CI events and clean connector. Registry
 preview/reconstruction, effective-default paths, HTTP/factories and ownership
 remain the next integration. Do not move the parent's approved head for this.
+
+
+## 2026-12-15: source-origin follow-up rebased onto merged composer
+
+#248 merged as 8c5e3b6db39afa0fad9ef066cb255b7c2356fcef, parent54ef3ea,
+tree6d77e9a08ec553e4478d1271ab2d9601244facf5. Codex verifies all four file
+blobs and complete binary delta equal approved 1ed70e3..3c45279. Claude's
+receipt7749460732 records passing push49631855284 and fresh PR49641715181;
+earlier failed PR attempts remain historical evidence. #250 fixes are included.
+
+The five source-origin commits are rebased onto that actual master, preserving
+their complete binary delta from 3c45279..a6fef0a. The merged tools-browser and
+Win32 test-fix blobs remain identical to master. This section is a separate
+single-file checkpoint commit. Fresh focused checks: 180 passed /7.60s; two
+process-local controls repeated, cwd guard removed (1 intended assertion failure)
+and default-source drift (2). No full suite or production/deployment operation.
+Require fresh exact-head peer review, both CI events and clean connector on
+the retargeted candidate; the parent approval is not carried to this follow-up.
