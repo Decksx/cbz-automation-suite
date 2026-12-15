@@ -36,6 +36,44 @@ def eventually(test, seconds=8):
         time.sleep(0.01)
 
 
+def read_identity(path, seconds=5):
+    """Read a fixture's published identity. The fixture writes a temp file and
+    replaces it, so the content is always complete, but Windows can still
+    briefly deny the open just after the rename (a scanner or the indexer
+    holding it). CI hit exactly that (#251), so a denial is retried until a
+    deadline; any other error, including bad JSON, fails at once."""
+    found = []
+
+    def attempt():
+        try:
+            found.append(ProcessIdentity(**json.loads(path.read_text())))
+        except PermissionError:
+            return False
+        return True
+    eventually(attempt, seconds)
+    return found[0]
+
+
+def test_a_briefly_denied_identity_read_is_retried_not_failed(tmp_path, monkeypatch):
+    """No native work: the first open is denied as Windows did on CI (#251),
+    the second succeeds. Bad JSON is never retried."""
+    path = tmp_path / "leaf.json"
+    path.write_text(json.dumps(dict(pid=1, created_at=2, session_id=3)))
+    real, calls = Path.read_text, []
+
+    def flaky(self, *args, **kwargs):
+        calls.append(self)
+        if len(calls) == 1:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", flaky)
+    assert read_identity(path) == ProcessIdentity(1, 2, 3) and len(calls) == 2
+    monkeypatch.undo()
+    path.write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        read_identity(path)
+
+
 def read_output(child):
     result, errors = [], []
     def read():
@@ -260,7 +298,7 @@ def test_owner_death_kills_root_and_grandchild_without_retained_query_handle(job
         eventually(lambda: (tmp_path / "owner.json").exists(), 12)
         eventually(lambda: (tmp_path / "tree.json").exists() and (tmp_path / "leaf.json").exists(), 12)
         for name in ("tree", "leaf"):
-            identities.append(ProcessIdentity(**json.loads((tmp_path / f"{name}.json").read_text())))
+            identities.append(read_identity(tmp_path / f"{name}.json"))
         assert all(w.observe_process(i).state == "alive" for i in identities)
         session = identities[0].session_id
         # Windows may include extra subprocesses; both witnessed identities
@@ -298,7 +336,7 @@ def test_root_exit_does_not_imply_descendants_or_pipe_eof(job_id, tmp_path):
     with spawn(job_id, tmp_path, str(FIXTURE), "orphan", str(tmp_path), job_id) as child:
         try:
             assert child.wait_root(5) == 0
-            leaf = ProcessIdentity(**json.loads((tmp_path / "leaf.json").read_text()))
+            leaf = read_identity(tmp_path / "leaf.json")
             assert w.observe_process(leaf).state == "alive"
             assert child.active_processes() >= 1
             child.terminate(9)
