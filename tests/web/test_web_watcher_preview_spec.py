@@ -103,7 +103,8 @@ def test_new_physical_root_changes_seal_even_when_source_bytes_stay_equal(inputs
     first = compose_watcher_spec(template, root).seal_document()
     intake.rename(intake.with_name('saved'))
     intake.mkdir()
-    observer = WatcherObserver(source=root.source)
+    observer = WatcherObserver(source=root.source,
+                               operation=lambda *a, **k: pytest.fail('native observation'))
     try:
         second_root = observer.bind_root()
         second = compose_watcher_spec(template, second_root).seal_document()
@@ -131,7 +132,8 @@ def test_default_source_filename_is_fixed_without_reading_default_source(inputs)
     template, _, _ = inputs
     fixture_source = next(f.path for f in template.files if f.role == 'source')
     temporary = replace(read_watch_root(fixture_source), source=None)
-    observer = WatcherObserver(root_reader=lambda source: temporary, root_recheck=lambda value: None)
+    observer = WatcherObserver(root_reader=lambda source: temporary, root_recheck=lambda value: None,
+                               operation=lambda *a, **k: pytest.fail('native observation'))
     try:
         assert observer.bind_root().source == REPO_ROOT / 'scripts' / 'cbz_watcher.py'
     finally:
