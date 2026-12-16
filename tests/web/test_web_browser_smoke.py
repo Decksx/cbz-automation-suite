@@ -177,9 +177,14 @@ def test_a_service_worker_left_on_a_reused_port_cannot_reach_the_console(browser
         control.close()
 
         page = context.new_page()
-        response = page.goto(_login_url(session))
-        assert not response.from_service_worker
-        sync_api.expect(page.locator("#who")).to_have_text(f"Signed in: {getpass.getuser()}")
+        # main.js asks for watcher status only after "Signed in" and an awaited
+        # GET /api/config, so on a slow runner the test could end in between and
+        # trip the fixture's "never asked for watcher status" check (#259).
+        # Waiting for that request keeps the isolation check meaningful.
+        with page.expect_request(lambda req: _is_status(req.url)):
+            response = page.goto(_login_url(session))
+            assert not response.from_service_worker
+            sync_api.expect(page.locator("#who")).to_have_text(f"Signed in: {getpass.getuser()}")
         assert page.evaluate("navigator.serviceWorker.controller") is None
     finally:
         _reap(proc)
