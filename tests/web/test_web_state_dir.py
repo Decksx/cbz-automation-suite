@@ -410,22 +410,50 @@ def _fake_job_history(state, jobs):
         (state / "locks" / "jobs" / f"{job.name}.runner.lock").write_text("")
 
 
-def test_job_history_does_not_brick_or_slow_the_home(state):
+def test_job_history_does_not_brick_or_slow_the_home(state, monkeypatch):
     """#153: the whole-tree scan refused every call and restart past ~664 jobs
     and grew slower with history. 1,000 jobs (3,000 entries) is past the old
-    2,000-entry ceiling; opening must still work and cost about the same."""
-    import time as _time
+    2,000-entry ceiling. Compare actual Python filesystem/privacy work, not
+    scheduler-sensitive wall time, and forbid any history traversal or access.
+    Fixed history containers themselves still need normal privacy checks."""
+    import builtins
+    import collections
+    import io
 
+    monkeypatch.setattr(sd, "watcher_watch_folder", lambda: None)
     open_state_dir(state, environ={}).close()
-    started = _time.perf_counter()
-    open_state_dir(state, environ={}).close()
-    empty = _time.perf_counter() - started
+    (state / "jobs").mkdir(exist_ok=True)
+    (state / "locks" / "jobs").mkdir(exist_ok=True)
+    home = os.path.normcase(os.path.abspath(state))
+    history = tuple(os.path.normcase(str(path)) for path in (state / "jobs", state / "locks" / "jobs"))
 
+    def checked_open():
+        calls = collections.Counter()
+        def guarded(name, original, *, enumeration=False):
+            def operation(path=".", *args, **kwargs):
+                if not isinstance(path, int):
+                    full = os.path.normcase(os.path.abspath(os.fsdecode(path)))
+                    assert not any(full.startswith(root + os.sep) or (enumeration and full == root)
+                                   for root in history), f"startup {name} accessed job history: {full}"
+                    if full == home or full.startswith(home + os.sep):
+                        calls[name] += 1
+                return original(path, *args, **kwargs)
+            return operation
+        with monkeypatch.context() as check:
+            for name in ("listdir", "scandir", "stat", "lstat", "open"):
+                check.setattr(os, name, guarded(name, getattr(os, name),
+                                                enumeration=name in ("listdir", "scandir")))
+            check.setattr(builtins, "open", guarded("builtin-open", builtins.open))
+            check.setattr(io, "open", guarded("io-open", io.open))
+            check.setattr(acl, "privacy_problems", guarded("privacy", acl.privacy_problems))
+            open_state_dir(state, environ={}).close()
+        assert calls["privacy"] and calls["stat"], "startup checks were not exercised"
+        return calls
+
+    empty = checked_open()
     _fake_job_history(state, 1000)
-    started = _time.perf_counter()
-    open_state_dir(state, environ={}).close()
-    full = _time.perf_counter() - started
-    assert full < empty * 3 + 0.5, f"open took {full:.2f} s with history vs {empty:.2f} s without"
+    full = checked_open()
+    assert full == empty, f"startup work grew with history: empty={empty}, full={full}"
 
 
 @windows_only
