@@ -46,7 +46,7 @@ def prepare_watcher_spec(observer: WatcherObserver,
     return _prepare_watcher(observer, lambda source, deadline, cancelled: template_builder())
 
 
-def _prepare_watcher(observer, template_builder):
+def _prepare_watcher(observer, template_builder, *, project=None):
     """Private source-aware builder seam; pass the pre-root hash and budget.
 
     Production registry construction uses this so the helper checks the exact
@@ -84,8 +84,13 @@ def _prepare_watcher(observer, template_builder):
         spec.validate(dict(tool_id="watcher", kind="service", readonly=False,
                            dry_run=False, effects=["service"], seal=spec.seal_document()))
         live()
+        prepared = PreparedWatcherSpec(spec, bound.watch_folder)
+        # Serialization can stat cwd; keep it in this slot and before the LAST
+        # root check. Only a trusted registry supplies this projection.
+        value = prepared if project is None else project(prepared)
+        live()
         observer.root_recheck(root)
         live()
-        return PreparedWatcherSpec(spec, bound.watch_folder)
+        return value
 
     return observer._prepare_registry(operation)
