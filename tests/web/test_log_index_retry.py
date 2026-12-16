@@ -4,6 +4,7 @@ import errno
 import io
 import json
 from pathlib import Path
+import threading
 
 import pytest
 
@@ -171,13 +172,15 @@ def test_claimed_pump_only_keeps_eof_complete_when_recovery_stays_inside_publish
     monkeypatch.setattr(lg.os, "replace", replace)
     monkeypatch.setattr(lg.time, "sleep", lambda _: None)
     body = b"retained bytes\n"
-    pump = lg.LogPump(io.BytesIO(body), disk, sticky_failure=True, retry_seconds=0.001).start()
-    result = pump.join(5)
-    assert result.settled and result.read_offset == result.durable_offset == len(body)
+    # These cases test retry/EOF semantics, not thread scheduling or join's
+    # deadline. One small input fits the queue; drive the real loops in order.
+    pump = lg.LogPump(io.BytesIO(body), disk, sticky_failure=True, retry_seconds=0.001)
+    pump._read()
+    pump._write()
+    assert pump.queue.offset == disk.snapshot['offset'] == len(body)
     assert len(refused) == failures
-    assert result.complete is (failures < 5)
-    assert result.error == (None if failures < 5 else "PermissionError")
-    assert disk.snapshot["complete"] is result.complete
+    assert disk.snapshot['complete'] is (failures < 5)
+    assert pump.error == (None if failures < 5 else "PermissionError")
     assert (disk.directory / "seg-0000000000000000.log").read_bytes() == body
 
 
@@ -190,10 +193,36 @@ def test_unrelated_storage_failure_stays_sticky_after_recovery(disk, monkeypatch
         return native(candidate)
     monkeypatch.setattr(disk, "_publish", publish)
     body = b"retained after unrelated failure\n"
-    result = lg.LogPump(io.BytesIO(body), disk, sticky_failure=True, retry_seconds=0.001).start().join(5)
-    assert result.settled and result.read_offset == result.durable_offset == len(body)
-    assert not result.complete and result.error == "OSError"
+    pump = lg.LogPump(io.BytesIO(body), disk, sticky_failure=True, retry_seconds=0.001)
+    pump._read()
+    pump._write()
+    assert pump.queue.offset == disk.snapshot['offset'] == len(body)
+    assert pump.error == "OSError"
     assert not disk.snapshot["complete"]
+
+
+def test_durable_bytes_do_not_prove_threaded_pump_settlement(disk, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    native = disk.finish
+    def held_finish(*args, **kwargs):
+        entered.set()
+        assert release.wait(30), 'fixture release missing'
+        return native(*args, **kwargs)
+    monkeypatch.setattr(disk, 'finish', held_finish)
+    body = b'retained bytes\n'
+    pump = lg.LogPump(io.BytesIO(body), disk, sticky_failure=True).start()
+    try:
+        assert entered.wait(30), 'fixture never reached EOF publication'
+        result = pump.join(0)
+        assert result.read_offset == result.durable_offset == len(body)
+        assert not result.settled and not result.complete
+        assert pump.abort.is_set()
+    finally:
+        release.set()
+        # Harness cleanup only: no product timeout is extended by this wait.
+        pump.reader.join(30)
+        pump.writer.join(30)
+    assert not pump.reader.is_alive() and not pump.writer.is_alive()
 
 
 def test_transient_publication_recovery_preserves_explicit_gap_coverage(disk, monkeypatch):
