@@ -15,6 +15,7 @@ import threading
 import time
 
 from .jobs.launch_spec import WatcherStartBinding
+from .jobs.store import JobRefused
 from .config import WATCHER_SOURCE
 from .watcher_collect import collect_scan
 from .watcher_mutex import WatchRoot, WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
@@ -27,7 +28,8 @@ _OBSERVATION_KEYS = frozenset({'state', 'owner', 'pid', 'job_id', 'display_comma
 _FRESH_REASONS = frozenset({'observation_unavailable', 'observation_in_progress',
     'observation_failed', 'observation_timeout', 'watcher_binding_invalid',
     'watcher_root_changed', 'watcher_not_absent', 'watcher_evidence_invalid',
-    'watcher_evidence_expired', 'watcher_evidence_used', 'watcher_root_unavailable'})
+    'watcher_evidence_expired', 'watcher_evidence_used', 'watcher_root_unavailable',
+    'watcher_preview_failed'})
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,9 @@ class WatcherObserver:
     the actual worker exits rather than claiming a thread was cancelled.
     root_reader/root_recheck are trusted dependencies for root-only preview
     mode; operation retains its own observation dependencies. No method accepts
-    request-selected paths, callbacks or freshness flags.
+    request-selected paths, callbacks or freshness flags through its public
+    display/fresh/root methods. _prepare_registry is a private trusted-code
+    seam for bounded file/root composition, never a request callback decoder.
     """
 
     def __init__(self, *, source=None, operation=observe, clock=time.monotonic,
@@ -178,7 +182,7 @@ class WatcherObserver:
                 return unknown(str(exc))
         return self._wait_snapshot(deadline, completed, holder)
 
-    def _start_locked(self, *, root_only=False):
+    def _start_locked(self, *, root_only=False, registry_operation=None):
         """Reserve the common worker while _lock is held; never queue or replace live work."""
         if self._cancel.is_set():
             raise FreshObservationRefused('observation_unavailable')
@@ -188,8 +192,11 @@ class WatcherObserver:
         deadline = started + self.budget
         completed, holder = threading.Event(), []
         try:
-            self._thread = threading.Thread(target=self._run_root if root_only else self._run,
-                                            args=(deadline, completed, holder),
+            target = self._run_root if root_only else self._run
+            args = (deadline, completed, holder)
+            if registry_operation is not None:
+                target, args = self._run_prepared, (*args, registry_operation)
+            self._thread = threading.Thread(target=target, args=args,
                                             name='watcher-observation', daemon=True)
             self._thread.start()
         except Exception:
@@ -197,6 +204,44 @@ class WatcherObserver:
             # reserved until the thread actually exits, for both consumers.
             raise FreshObservationRefused('observation_failed') from None
         return started, deadline, completed, holder
+
+    def _prepare_registry(self, operation):
+        """Private trusted registry seam; never pass a request-selected callable.
+
+        All registry I/O belongs to operation(deadline, cancelled), including
+        hashing and the final root recheck. This shares display/fresh/root's
+        slot, ignores its cache, and never replaces a timed-out live worker.
+        """
+        if not callable(operation):
+            raise TypeError('Trusted registry operation required')
+        with self._lock:
+            started, deadline, completed, holder = self._start_locked(registry_operation=operation)
+        completed.wait(max(0, deadline - self.clock()))
+        with self._lock:
+            if self._cancel.is_set():
+                raise FreshObservationRefused('observation_unavailable')
+            if not holder or not started <= self.clock() < deadline:
+                raise FreshObservationRefused('observation_timeout')
+            value, error = holder[0]
+            if error is not None:
+                raise error
+            return value
+
+    def _run_prepared(self, deadline, completed, holder, operation):
+        """Run trusted registry composition without publishing a display DTO."""
+        try:
+            value, error = None, None
+            try:
+                value = operation(deadline, self._cancel)
+            except (JobRefused, FreshObservationRefused) as exc:
+                error = exc
+            except Exception:
+                error = FreshObservationRefused('watcher_preview_failed')
+            with self._lock:
+                if self.clock() < deadline and not self._cancel.is_set():
+                    holder.append((value, error))
+        finally:
+            completed.set()
 
     def bind_root(self) -> PreviewWatchRoot:
         """Read/recheck the trusted root in the shared slot, without cache or scan.
