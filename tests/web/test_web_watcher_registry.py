@@ -240,3 +240,45 @@ def test_closed_observer_refuses_before_any_builder_work(fixture):
         assert obs.close()
         with pytest.raises(wo.FreshObservationRefused, match="^observation_unavailable$"):
             wr.prepare_watcher_spec(obs, lambda: pytest.fail("build after close"))
+
+
+def test_foreign_observer_cannot_supply_a_registry_operation():
+    class ForeignObserver:
+        def _prepare_registry(self, operation):
+            pytest.fail("foreign observer was accepted")
+    with pytest.raises(TypeError, match="Trusted observer and template builder required"):
+        wr.prepare_watcher_spec(ForeignObserver(), lambda: None)
+
+
+def test_noncallable_builder_is_rejected_before_the_slot_is_entered(fixture, monkeypatch):
+    with observer(fixture) as obs:
+        monkeypatch.setattr(obs, "_prepare_registry", lambda _: pytest.fail("entered slot"))
+        with pytest.raises(TypeError, match="Trusted observer and template builder required"):
+            wr.prepare_watcher_spec(obs, None)
+
+
+def test_close_after_worker_publication_but_before_caller_relock_refuses(fixture, monkeypatch):
+    """The worker's cancellation guard has already passed. Close in the
+    caller's pre-wait clock hook, after proving a candidate was published, so
+    only the caller-side cancellation guard can reject this result."""
+    published, calls = [], [0]
+    def clock():
+        if threading.current_thread().name == "watcher-observation":
+            return 0.0
+        calls[0] += 1
+        if calls[0] == 2:
+            obs._thread.join(2)
+            assert not obs._thread.is_alive()
+            assert len(published) == 1 and type(published[0]) is wr.PreparedWatcherSpec
+            assert obs.close(0) is True
+        return 0.0
+    with observer(fixture, clock=clock) as obs:
+        original = obs._run_prepared
+        def recorded(deadline, completed, holder, operation):
+            original(deadline, completed, holder, operation)
+            assert len(holder) == 1 and holder[0][1] is None
+            published.append(holder[0][0])
+        monkeypatch.setattr(obs, "_run_prepared", recorded)
+        with pytest.raises(wo.FreshObservationRefused, match="^observation_unavailable$"):
+            wr.prepare_watcher_spec(obs, fixture[2])
+        assert obs._cache is None
