@@ -11,7 +11,7 @@
   "stop": {
     "mode": "wait",
     "gate": "M6c-owned-graceful-stop",
-    "reason": "A console-started watcher can't be stopped from the console until M6c adds its owned graceful stop. Closing the console doesn't stop it either."
+    "reason": "A console-started watcher can't be stopped from the console until M6c adds its owned graceful stop. Closing the console doesn't stop it either, including with the Stop CBZ Console desktop shortcut."
   },
   "exit_codes": {"0": "stopped", "3": "another watcher already holds the instance lock", "4": "shutdown failed"},
   "params": [
