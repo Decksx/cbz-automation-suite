@@ -93,6 +93,12 @@ class Preview(NamedTuple):
     display: str
 
 
+class WatcherPreview(NamedTuple):
+    """Internal trusted preview plus already-encoded response; no admission proof."""
+    preview: Preview
+    response: bytes
+
+
 def seal_digest(seal: Mapping[str, Any]) -> str:
     """The digest the job store records for a seal (store._digest over store._json)."""
     return _digest(_json(dict(seal)).encode())
@@ -195,6 +201,19 @@ class LaunchRegistry:
             raise ParamRefused(exc.code, exc.key) from exc
 
     def prepare_watcher(self, params: Mapping[str, Any], observer):
+        """Build an internal watcher spec in the shared slot, without admission."""
+        return self._prepare_watcher_spec(params, observer, preview=False)
+
+    def preview_watcher(self, params: Mapping[str, Any], observer) -> WatcherPreview:
+        """Build/seal/encode a watcher preview wholly inside the bounded worker.
+
+        Response bytes contain only contract display fields. A future route
+        can send them without filesystem I/O. This method admits nothing and
+        does not enable the watcher in public tool routes or SUPPORTED_TOOLS.
+        """
+        return self._prepare_watcher_spec(params, observer, preview=True)
+
+    def _prepare_watcher_spec(self, params, observer, *, preview):
         """Build trusted watcher inputs in the common bounded worker, not admit.
 
         Fresh schema bytes, parameter resolution, native parser defaults under
@@ -202,7 +221,8 @@ class LaunchRegistry:
         constructed inside the same root-binding attempt. The helper receives
         that attempt's BEFORE-root source hash. Nothing imports watcher code in
         this process. The result is private PreparedWatcherSpec, not an HTTP
-        response, absence proof or supported-tool registration. Serialization,
+        response, absence proof or supported-tool registration. Preview mode
+        projects and encodes the result before the final root check; public
         reconstruction and route/factory enablement remain separate.
         """
         from .argv import _active
@@ -215,6 +235,7 @@ class LaunchRegistry:
         if type(observer) is not WatcherObserver:
             raise JobRefused("TOOL_UNAVAILABLE")
         supplied = copy.deepcopy(dict(params))
+        metadata = []
 
         def template(source_seal, deadline, cancelled):
             schema = self.schema_dir / "watcher.json"
@@ -231,6 +252,7 @@ class LaunchRegistry:
                 raise JobRefused("WATCHER_PREVIEW_SOURCE_CHANGED")
             cwd = source.parent.parent
             values = self._resolved(tool, supplied)
+            metadata.append(tool)
             active = tuple(p.key for p in tool.params if p.type == "path"
                            and values[p.key] is None and _active(p, values))
             interpreter = self.interpreter()
@@ -254,7 +276,19 @@ class LaunchRegistry:
                     FileSeal("registry", schema, hashlib.sha256(data).hexdigest())),
                 OUTCOME_ID, exit_code_outcome)
 
-        return _prepare_watcher(observer, template)
+        def project(prepared):
+            spec = prepared.spec
+            request = VerifiedRequest(tool_id="watcher", operator=self.operator,
+                seal=spec.seal_document(), kind="service", readonly=False,
+                dry_run=False, effects=("service",))
+            result = Preview(request, seal_digest(request.seal),
+                subprocess.list2cmdline([str(spec.executable), *spec.arguments]))
+            response = dict(seal_digest=result.seal_digest, display=result.display,
+                dry_run=False, readonly=False, effects=["service"],
+                stop=metadata[0].raw["stop"], watch_folder=prepared.watch_folder)
+            return WatcherPreview(result, _json(response).encode("utf-8"))
+
+        return _prepare_watcher(observer, template, project=project if preview else None)
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()
