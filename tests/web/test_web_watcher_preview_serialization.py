@@ -1,5 +1,6 @@
 """Preview encoding remains owned by the same bounded temporary-root worker."""
 import json
+import os
 import threading
 
 import pytest
@@ -7,6 +8,8 @@ import pytest
 from comic_automation.web import launch_registry as lr, watcher_defaults_collect as dc
 from comic_automation.web.watcher_observer import FreshObservationRefused
 from test_web_watcher_registry_construction import fixture  # noqa: F401
+
+pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows native helper and root identity')
 
 
 def test_response_is_encoded_in_worker_and_matches_internal_seal(fixture, monkeypatch):
