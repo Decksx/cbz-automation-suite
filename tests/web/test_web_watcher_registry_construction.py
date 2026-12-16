@@ -180,3 +180,12 @@ def test_no_public_tool_or_admission_path_is_enabled(fixture):
     reg.prepare_watcher({},obs)
     with pytest.raises(JobRefused,match='UNKNOWN_TOOL'):
         reg.preview({'tool':'watcher','params':{}})
+
+
+def test_foreign_observer_refuses_before_private_builder(fixture, monkeypatch):
+    reg, *_ = fixture
+    from comic_automation.web import watcher_registry
+    monkeypatch.setattr(watcher_registry, '_prepare_watcher',
+                        lambda *a, **k: pytest.fail('foreign observer entered worker'))
+    with pytest.raises(JobRefused, match='^TOOL_UNAVAILABLE$'):
+        reg.prepare_watcher({}, object())
