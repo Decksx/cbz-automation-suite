@@ -111,8 +111,11 @@ def test_the_default_form_sends_tks_default_command(watcher_page):
                       "resolver_quarantine_root": "", "resolver_threshold": 0.95, "resolver_refresh": False,
                       "resolver_normalize_apostrophes": False, "ai_decensor": False}
     assert build_argv(TOOL, params) == _tk_command(resolve_params(TOOL, {}))[1:]
-    # The preview states the stop limitation, including that closing the console doesn't stop it.
-    expect(page.locator("#tool-stop")).to_contain_text("Closing the console doesn't stop it either.")
+    # The preview states the stop limitation before confirmation, including that
+    # closing the console, even with the desktop Stop shortcut, doesn't stop it
+    # (M6b start contract, "Owners and delivery order").
+    expect(page.locator("#tool-stop")).to_contain_text(
+        "Closing the console doesn't stop it either, including with the Stop CBZ Console desktop shortcut.")
 
 
 def test_switched_off_settings_are_hidden_and_never_sent(watcher_page):
@@ -255,6 +258,45 @@ def test_the_watch_folder_is_shown_as_text_and_never_sent_back(watcher_page):
     expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
     assert len(runs) == 1 and set(runs[0]) == {"params", "seal_digest", "confirm_normal_run"}
     assert "watch_folder" not in runs[0]["params"]
+
+
+@pytest.mark.parametrize("status,code,said", [
+    (409, "WATCHER_RUNNING", "The job was not started."),
+    (409, "JOB_UNCERTAIN", "The job was not started."),
+    (409, "INCOMPATIBLE", "The job was not started."),
+    (409, "LAUNCH_ENVIRONMENT", "The job was not started."),
+    (409, "CONFIRMATION_REQUIRED", "The job was not started."),
+    (409, "PREVIEW_STALE", "Preview again before running."),
+    (503, "TOOL_UNAVAILABLE", "Job state unknown."),
+])
+def test_a_start_refusal_spends_the_preview_and_is_never_resubmitted(watcher_page, status, code, said):
+    """The contract's split Start refusals (M6b "HTTP and form contract"). A
+    409 is a refusal before admission, so it reads as not started. A 503 may
+    follow an admission or spawn, so it must not claim the job never existed.
+    Either way the preview is spent: a second click, even one dispatched past
+    the disabled button, sends nothing, because a second Start could admit a
+    second watcher."""
+    page, sent = watcher_page
+    runs = []
+
+    def run(route):
+        runs.append(route.request.post_data_json)
+        _json(route, {"error": code, "message": f"fixture {code}", "details": {}}, status=status)
+    page.route("**/api/tools/watcher/runs", run)
+    _preview(page, sent)
+    page.check("#tool-confirm")
+    page.click("#tool-run")
+    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+    expect(page.locator("#tools-status")).to_have_text(said)
+    if status >= 500:
+        expect(page.locator("#tools-notice")).to_contain_text("may or may not have started")
+    else:
+        expect(page.locator("#tools-notice")).to_have_text(f"fixture {code}")
+    expect(page.locator("#tool-run")).to_be_disabled()
+    expect(page.locator("#tool-preview-panel")).to_be_hidden()
+    page.dispatch_event("#tool-run", "click")
+    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+    assert len(runs) == 1 and runs[0]["confirm_normal_run"] is True
 
 
 def test_a_preview_without_a_watch_folder_shows_no_folder_line(console, pages):
