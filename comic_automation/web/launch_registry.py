@@ -33,7 +33,9 @@ parser come only from the schema registry loaded at construction.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
+import copy
 import getpass
 import hashlib
 import importlib
@@ -175,18 +177,84 @@ class LaunchRegistry:
         return {"kind": tool.kind, "readonly": readonly, "dry_run": dry_run,
                 "effects": [] if readonly else [tool.effects]}
 
-    def _values(self, tool: Tool, supplied: Mapping[str, Any]) -> dict[str, Any]:
+    def _resolved(self, tool: Tool, supplied: Mapping[str, Any]) -> dict[str, Any]:
+        """Resolve/validate parameters without filesystem I/O or parser imports."""
         try:
-            values = resolve_params(tool, supplied)
+            return resolve_params(tool, supplied)
         except ArgvError as exc:
             # ArgvError messages start with '<tool>.<key>:' for a parameter fault.
             where = str(exc).split(":", 1)[0]
             key = where.split(".", 1)[1] if where.startswith(tool.id + ".") else None
             raise ParamRefused("INVALID_PARAMETERS", key) from exc
+
+    def _values(self, tool: Tool, supplied: Mapping[str, Any]) -> dict[str, Any]:
+        values = self._resolved(tool, supplied)
         try:
             return check_paths(tool, values, self.paths, **self.fs)
         except PathRefused as exc:
             raise ParamRefused(exc.code, exc.key) from exc
+
+    def prepare_watcher(self, params: Mapping[str, Any], observer):
+        """Build trusted watcher inputs in the common bounded worker, not admit.
+
+        Fresh schema bytes, parameter resolution, native parser defaults under
+        the sealed environment, effective path policy and all file hashes are
+        constructed inside the same root-binding attempt. The helper receives
+        that attempt's BEFORE-root source hash. Nothing imports watcher code in
+        this process. The result is private PreparedWatcherSpec, not an HTTP
+        response, absence proof or supported-tool registration. Serialization,
+        reconstruction and route/factory enablement remain separate.
+        """
+        from .argv import _active
+        from .watcher_defaults_collect import collect_defaults, DefaultsRefused
+        from .watcher_observer import WatcherObserver
+        from .watcher_paths import check_watcher_paths
+        from .watcher_registry import _prepare_watcher
+        if not isinstance(params, Mapping):
+            raise JobRefused("INVALID_REQUEST")
+        if type(observer) is not WatcherObserver:
+            raise JobRefused("TOOL_UNAVAILABLE")
+        supplied = copy.deepcopy(dict(params))
+
+        def template(source_seal, deadline, cancelled):
+            schema = self.schema_dir / "watcher.json"
+            data = schema.read_bytes()
+            tool = tool_from_bytes(data, origin="watcher.json")
+            if (tool.id != "watcher" or tool.module != "scripts.cbz_watcher"
+                    or tool.parser != "scripts.cbz_watcher:build_argument_parser"
+                    or tool.subcommand is not None or tool.kind != "service"
+                    or tool.effects != "service" or tool.dry_run_param is not None
+                    or tool.raw["stop"].get("mode") != "wait"):
+                raise JobRefused("INVALID_WATCHER_SCHEMA")
+            source = source_seal.path
+            if source.name != "cbz_watcher.py" or source.parent.name != "scripts":
+                raise JobRefused("WATCHER_PREVIEW_SOURCE_CHANGED")
+            cwd = source.parent.parent
+            values = self._resolved(tool, supplied)
+            active = tuple(p.key for p in tool.params if p.type == "path"
+                           and values[p.key] is None and _active(p, values))
+            interpreter = self.interpreter()
+            environment = self.environment(interpreter)
+            interpreter_seal = FileSeal("interpreter", interpreter, _sha256(interpreter))
+            try:
+                defaults = collect_defaults(interpreter, environment, cwd, source_seal.sha256,
+                                            active, deadline, cancelled)
+            except DefaultsRefused:
+                raise JobRefused("TOOL_UNAVAILABLE") from None
+            # An adapter for get_default only: the actual parser was freshly
+            # constructed in the helper; no parser/source import occurs here.
+            parser = argparse.ArgumentParser(add_help=False)
+            parser.set_defaults(**defaults)
+            try:
+                checked = check_watcher_paths(tool, values, parser, self.paths, **self.fs)
+            except PathRefused as exc:
+                raise ParamRefused(exc.code, exc.key) from None
+            return LaunchSpec(interpreter, PREFIX + tuple(emit_argv(tool, checked)), cwd,
+                environment, (interpreter_seal, source_seal,
+                    FileSeal("registry", schema, hashlib.sha256(data).hexdigest())),
+                OUTCOME_ID, exit_code_outcome)
+
+        return _prepare_watcher(observer, template)
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()

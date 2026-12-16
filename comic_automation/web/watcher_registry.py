@@ -3,14 +3,14 @@
 The template builder is trusted registry code, never a browser callback. It
 must construct a fresh template (schema/parameters/path policy/files) inside
 this operation. This unit supplies bounded composition and consistency only:
-it neither registers watcher launch nor reconstructs/admit/starts a service.
+it neither registers watcher launch nor reconstructs, admits or starts a service.
 """
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .config import WATCHER_SOURCE
-from .jobs.launch_spec import LaunchSpec, WatcherStartBinding
+from .jobs.launch_spec import FileSeal, LaunchSpec, WatcherStartBinding
 from .jobs.store import JobRefused
 from .launch_registry import _sha256
 from .watcher_mutex import WatchRoot
@@ -38,10 +38,21 @@ def prepare_watcher_spec(observer: WatcherObserver,
     The trusted builder must not call back into observer methods or acquire
     admission exclusion: it executes while that observer's sole slot is held.
     Its path/parser/file operations must be included here, not prepared in the
-    HTTP thread before this call. Production registry integration is separate.
+    HTTP thread before this call. Registry construction uses the source-aware
+    seam below; route/admission integration remains separate.
     """
     if type(observer) is not WatcherObserver or not callable(template_builder):
         raise TypeError("Trusted observer and template builder required")
+    return _prepare_watcher(observer, lambda source, deadline, cancelled: template_builder())
+
+
+def _prepare_watcher(observer, template_builder):
+    """Private source-aware builder seam; pass the pre-root hash and budget.
+
+    Production registry construction uses this so the helper checks the exact
+    source bytes observed BEFORE root discovery, not a later independent hash.
+    Only trusted code constructs this callable; request JSON cannot select it.
+    """
 
     def operation(deadline, cancelled):
         def live():
@@ -61,7 +72,7 @@ def prepare_watcher_spec(observer: WatcherObserver,
                 or "\0" in str(root.resolved)):
             raise JobRefused("INVALID_WATCHER_PREVIEW_INPUT")
         live()
-        template = template_builder()
+        template = template_builder(FileSeal("source", source, before), deadline, cancelled)
         live()
         bound = PreviewWatchRoot(WatcherStartBinding(root.identity, root.mutex_name),
                                  str(root.resolved), source)
