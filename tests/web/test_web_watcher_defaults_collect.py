@@ -71,6 +71,37 @@ def test_cancelled_or_expired_does_not_launch(monkeypatch):
             c.collect_defaults(Path(sys.executable), {}, Path.cwd(), DIGEST, (), end, cancel)
 
 
+@pytest.mark.parametrize('field,value', [
+    ('interpreter', Path('relative-python.exe')), ('interpreter', sys.executable),
+    ('cwd', Path('relative-repo')), ('cwd', str(Path.cwd())),
+    ('expected', 'A'*64), ('expected', None),
+    ('active', (KEY, KEY)), ('active', ('unknown',)), ('active', (1,)),
+])
+def test_untrusted_transport_inputs_refuse_before_birth(monkeypatch, field, value):
+    inputs = dict(interpreter=Path(sys.executable), environment={}, cwd=Path.cwd(),
+                  expected=DIGEST, active=(KEY,), deadline=time.monotonic()+2,
+                  cancelled=threading.Event())
+    inputs[field] = value
+    monkeypatch.setattr(c, '_launch', lambda *a: pytest.fail('invalid helper birth'))
+    with pytest.raises(c.DefaultsRefused, match='^defaults_input_invalid$'):
+        c.collect_defaults(**inputs)
+
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_final_transport_deadline_and_cancel_are_rechecked(monkeypatch, cancel):
+    # Isolate publication after capture/cleanup, without the caller's worker
+    # clock gate masking a missing transport-side final check.
+    cancelled = threading.Event()
+    def captured(*a, **k):
+        if cancel:
+            cancelled.set()
+        return b'{}'
+    monkeypatch.setattr(c, '_collect_output', captured)
+    with pytest.raises(c.DefaultsRefused, match='^defaults_timeout$'):
+        c.collect_defaults(Path(sys.executable), {}, Path.cwd(), DIGEST, (),
+                           1, cancelled, clock=lambda: 0 if cancel else 1)
+
+
 def test_fixed_native_command_preserves_sealed_environment_cwd_and_utf8(monkeypatch):
     calls = []
     monkeypatch.setattr(win32, 'launch', lambda *a, **kw: calls.append((a, kw)))
