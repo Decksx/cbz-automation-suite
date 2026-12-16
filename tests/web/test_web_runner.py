@@ -27,6 +27,9 @@ from web_support import private_dir
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows contained runner")
 SHORT = r.Limits(poll=.01, descendants=.3, termination=.5, drain=1, cleanup=.3)
 NORMAL = r.Limits(poll=.01)
+# This witness shortens only descendant grace. Its success assertion must not
+# depend on the unrelated 0.3s writer-cleanup fixture deadline in SHORT.
+DESCENDANT_GRACE = dataclasses.replace(NORMAL, descendants=SHORT.descendants)
 
 
 def until(owner, predicate, timeout=15):
@@ -201,7 +204,7 @@ def test_descendant_grace_starts_at_root_exit_independent_of_eof(fixture, monkey
     redirection = "" if holds_pipe else ",stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL"
     body = (f"import subprocess,sys,time,pathlib;subprocess.Popen([sys.executable,'-c',{child!r}]"
             f"{redirection})\nwhile not pathlib.Path({str(marker)!r}).exists(): time.sleep(.005)\n")
-    store, row, _, start = fixture(body, limits=SHORT)
+    store, row, _, start = fixture(body, limits=DESCENDANT_GRACE)
     owner = start()
     until(owner, lambda: owner.root_exit is not None)
     assert marker.exists() and owner.process.active_processes() > 0
@@ -209,7 +212,49 @@ def test_descendant_grace_starts_at_root_exit_independent_of_eof(fixture, monkey
     until(owner, lambda: owner.done)
     assert owner.terminate_at is not None
     assert owner.terminate_at - owner.root_exit >= SHORT.descendants
-    assert store.get(row["job_id"])["state"] == "succeeded"
+    assert store.get(row["job_id"])["state"] == "succeeded", dict(
+        reason=owner.reason, phase=owner.phase, log_error=owner.pump.error,
+        budgets=dataclasses.asdict(owner.limits), events=store.events(row["job_id"]))
+
+
+@pytest.mark.parametrize("elapsed,expected", [(SHORT.cleanup + .01, "succeeded"),
+                                             (NORMAL.cleanup + .01, "uncertain")])
+def test_descendant_case_cleanup_uses_production_budget_and_stays_fail_closed(
+        fixture, monkeypatch, elapsed, expected):
+    """Hold real durable log finalization after native zero/reader EOF, then
+    advance only the runner clock. A valid slow flush may exceed SHORT.cleanup;
+    exceeding the production budget must still retain sticky uncertainty."""
+    entered, release = threading.Event(), threading.Event()
+    clock = [0.0]
+    original = LogDisk.finish
+    def blocked(self, total, *, complete):
+        entered.set()
+        assert release.wait(5), "fixture release missing"
+        return original(self, total, complete=complete)
+    monkeypatch.setattr(LogDisk, "finish", blocked)
+    store, row, _, start = fixture(limits=DESCENDANT_GRACE, clock=lambda: clock[0])
+    owner = start()
+    try:
+        until(owner, lambda: entered.is_set() and owner.cleanup_at is not None)
+        until(owner, lambda: owner.running_saved and owner.io is None)
+        assert owner.process.active_processes() == 0 and owner.root_exit is not None
+        assert not owner.pump.reader.is_alive() and owner.pump.writer.is_alive()
+        clock[0] = owner.cleanup_at + elapsed
+        owner.tick()
+        if expected == "succeeded":
+            assert owner.reason is None
+        else:
+            assert owner.reason == "LOG_DRAIN_OR_CLEANUP_TIMEOUT"
+    finally:
+        release.set()
+    until(owner, lambda: owner.done)
+    assert store.get(row["job_id"])["state"] == expected
+    if expected == "succeeded":
+        assert owner.pump.queue.complete and owner.pump.disk.snapshot["complete"]
+        assert (store.path / "jobs" / row["job_id"] / "exit.json").exists()
+    else:
+        assert owner.uncertain_saved
+        assert not (store.path / "jobs" / row["job_id"] / "exit.json").exists()
 
 
 def _stalled_commit_evidence(owner, store, final):
