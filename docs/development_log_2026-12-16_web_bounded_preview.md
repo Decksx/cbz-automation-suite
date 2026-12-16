@@ -53,3 +53,28 @@ Validation:
 The active feature copy is retained. Future context checkpoints use a new branch
 from actual main once a previous head is handed off; no reviewed context head
 will receive this receipt as an extra push.
+
+## Post-review guard witnesses
+
+Claude review7778131055 approved375759a with two non-blocking coverage notes.
+The new witness closes the observer after proving its worker published a valid
+PreparedWatcherSpec and exited, but before the caller's final lock/check. A
+caller clock hook and bounded thread join establish that order without sleeps.
+The worker's cancellation gate has already passed, so removing only the caller
+guard now returns the candidate and fails the witness. Two other cases require
+TypeError before a foreign observer or non-callable builder enters the slot.
+
+Focused result:163 passed/9.81s (three additional cases). Process-local controls
+are caught independently: caller cancellation removed (1 intended DID NOT RAISE
+failure/1.15s), observer type check removed (1 tripwire failure/1.16s), builder
+callability check removed (1 tripwire failure/1.48s). Runtime files are unchanged.
+Temporary fixture files only; no real watcher, scan, native birth or full suite.
+
+This follow-up is based on actual #255 merge645c94e, parentadd5ddd. Codex verified
+its complete four-file delta matches5b65510..375759a; the only tree difference
+from the approved candidate is #254's design document. Context #292 merged as
+b38f7fc with full-tree equality to7cb2f56. Source #256 was already independently
+approved by Codex atdc7bd70 in7778148457 (141 selected passes, three browser-routed
+controls caught); Claude retains its CI/connector/merge. Next production schema/
+parser/path builder and reconstruction are still Codex's task. No runtime route
+or Start capability is added by these witness tests.
