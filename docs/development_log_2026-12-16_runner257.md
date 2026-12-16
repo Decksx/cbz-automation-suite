@@ -31,4 +31,4 @@ admission release shortcut, extra CI retry or terminal-state relaxation.
 Only contained disposable fixture children, private ledgers, logs and receipts
 were used; no watcher/library/deployment/detached/full local suite. Independent
 exact-head review and both CI/connector gates still apply. Source parent is
-#258 merged2eb8c4; current native runner policy is unchanged.
+#258 merge d2eb8c4; current native runner policy is unchanged.
