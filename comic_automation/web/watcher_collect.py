@@ -69,8 +69,9 @@ def _launch():
 class _Capture:
     """Retain at most MAX_BYTES; overflow/error wakes the supervisor to kill."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, *, limit=MAX_BYTES):
         self.stream = stream
+        self.limit = limit
         self.data = bytearray()
         self.bad = threading.Event()
         self.reason = None
@@ -80,7 +81,7 @@ class _Capture:
     def _read(self):
         try:
             while chunk := self.stream.read(4096):
-                room = MAX_BYTES - len(self.data)
+                room = self.limit - len(self.data)
                 self.data.extend(chunk[:room])
                 if len(chunk) > room:
                     self.reason = self.reason or 'snapshot_too_large'
@@ -92,19 +93,27 @@ class _Capture:
             self.done.set()
 
 
-def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
-                 clock=time.monotonic) -> ScanEvidence:
-    """Collect under the observation deadline; reap before freeing single flight.
+class _CaptureFailed(RuntimeError):
+    """Internal fixed transport evidence; never includes helper stderr text."""
+    def __init__(self, reason=None, exit_code=None):
+        self.reason, self.exit_code = reason, exit_code
+        super().__init__(reason or 'helper_failed')
+
+
+def _collect_output(deadline, cancelled, *, launch=None, limit=MAX_BYTES, clock=time.monotonic):
+    """Shared owned-byte transport; reap before freeing the observer's slot.
 
     Launch/native cleanup can itself stall. The outer observer keeps the one
     worker reserved and returns unknown to callers; it never spawns replacements
     while this helper or its output reader is unsettled. Only owned helpers are
     terminated. No raw output or exception text reaches the DTO.
     """
+    if type(limit) is not int or not 0 < limit <= MAX_BYTES:
+        raise ValueError('Invalid capture limit')
     if clock() >= deadline or cancelled.is_set():
-        return ScanEvidence('unknown', reason='observation_timeout')
+        raise _CaptureFailed('observation_timeout')
     process = (launch or _launch)()
-    capture = _Capture(process.stdout)
+    capture = _Capture(process.stdout) if limit == MAX_BYTES else _Capture(process.stdout, limit=limit)
     failed, started, zero, reason = False, False, False, None
     try:
         capture.thread.start()
@@ -122,8 +131,10 @@ def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
                 if zero and exit_code is not None and capture.done.is_set():
                     capture.thread.join()
                     if failed or exit_code != 0:
-                        return ScanEvidence('unknown', reason=reason or HELPER_FAILURES.get(exit_code, 'scan_failed'))
-                    return parse_snapshot(bytes(capture.data))
+                        raise _CaptureFailed(reason, exit_code)
+                    return bytes(capture.data)
+            except _CaptureFailed:
+                raise
             except Exception:
                 # Unproven cleanup retains the worker/handles for another tick.
                 failed = True
@@ -156,3 +167,13 @@ def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
                 # A failed CloseHandle is not a released owner. Keep this one
                 # worker occupied and retry cleanup; HTTP has its own deadline.
                 time.sleep(.01)
+
+
+def collect_scan(deadline: float, cancelled: threading.Event, *, launch=None,
+                 clock=time.monotonic) -> ScanEvidence:
+    """Collect a bounded CIM snapshot with the established cleanup and reasons."""
+    try:
+        wire = _collect_output(deadline, cancelled, launch=launch, clock=clock)
+    except _CaptureFailed as exc:
+        return ScanEvidence('unknown', reason=exc.reason or HELPER_FAILURES.get(exc.exit_code, 'scan_failed'))
+    return parse_snapshot(wire)

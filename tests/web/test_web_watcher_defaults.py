@@ -160,3 +160,17 @@ def test_wire_size_is_bounded_even_when_character_lengths_are_valid(fixture):
                      f"p.set_defaults(**{{k:'漢'*8192 for k in {helper.PATH_KEYS!r}}}); return p\n")
     result = run(fixture, list(helper.PATH_KEYS))
     assert result.returncode == 43 and result.stdout == b''
+
+
+def test_decoy_package_origin_is_refused_before_executing_entry(fixture):
+    root, source = fixture
+    decoy = root / 'decoy'
+    (decoy / 'scripts').mkdir(parents=True)
+    (decoy / 'scripts/__init__.py').write_text('')
+    (decoy / 'scripts/cbz_watcher.py').write_text("raise AssertionError('decoy must not execute')")
+    wrapper = ("import sys,runpy;sys.path.insert(0," + repr(str(decoy)) + ");"
+               "sys.argv=['defaults',*sys.argv[1:]];"
+               "runpy.run_module('comic_automation.web.watcher_defaults',run_name='__main__')")
+    result = run(fixture, [], wrapper=wrapper)
+    assert result.returncode == 42 and result.stdout == b''
+    assert not (root / 'Logs').exists() and not (decoy / 'Logs').exists()
