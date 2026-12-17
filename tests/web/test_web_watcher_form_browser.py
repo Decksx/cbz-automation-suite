@@ -20,6 +20,7 @@ recorded body is also resolved by the real argv builder, and the default form
 is compared with Tk's own command for its defaults.
 """
 import json
+import os
 
 import pytest
 
@@ -371,9 +372,10 @@ def real_preview_console(tmp_path, registry_fixture):
         thread.join(10)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows native helper and temporary-root fixture")
 def test_the_real_list_and_preview_offer_the_watcher_for_preview_only(browser, real_preview_console):
     """The agreed end-to-end case (hive #8594, #278 review): no routed tool list,
-    detail or preview. The real list offers the watcher, picking it builds the
+    detail or preview. The real list offers the watcher, the page builds its
     form from the real detail, Preview goes through the real bounded backend
     over the temporary source, and the page shows that folder while keeping
     Run disabled and sending nothing, even for a dispatched click."""
