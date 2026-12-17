@@ -37,6 +37,20 @@ boolean across command-file I/O. `Runner.start` reconstructs twice, then calls
 observer cannot establish console ownership. These are implementation gaps,
 not already available start capabilities.
 
+**Preview before Start (added 2026-12-17, comic #275 and the form PR that
+follows it).** `GET /api/tools` gives each tool two flags. `launchable` is
+`id in SUPPORTED_TOOLS` and alone decides whether the page offers Run.
+`previewable` is true for every launchable tool and for the ids in
+`tool_routes.PREVIEW_ONLY_TOOLS`, today just the watcher, whose preview route
+has its own bounded backend. The page lists a tool when either flag is true.
+For a previewable-only tool it shows the whole preview (command, watch folder,
+stop limitation), hides the confirmation box, keeps Run disabled and never
+sends a run request, even for a click dispatched past the disabled button.
+Once Start adds the watcher to `SUPPORTED_TOOLS`, its `PREVIEW_ONLY_TOOLS`
+entry is no longer needed and can go in the same change. Previewing admits
+nothing, but it does read the real watcher source and roots, so it is live on
+whichever console build serves it.
+
 Do not replace the server's callback globally with a fresh negative result:
 that would also allow writing maintenance jobs. M6b grants absence authority
 only to a registry-verified `tool_id=watcher`, `kind=service`, `readonly=false`,
