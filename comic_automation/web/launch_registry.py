@@ -232,6 +232,29 @@ class LaunchRegistry:
             raise JobRefused("WATCHER_START_CLASSIFICATION_CHANGED")
         return self._prepare_watcher_spec({}, observer, preview=False, command=saved).spec
 
+    def verify_watcher_admission(self, supplied: Mapping[str, Any], observer) -> VerifiedRequest:
+        """Rebuild the previewed watcher seal before returning a writing request.
+
+        This trusted seam performs no admission, absence observation or birth.
+        JobStore must still take its independent fresh proof after command
+        readback under exclusion. No display cache or browser seal is authority.
+        A future factory supplies the server's observer; routes remain disabled.
+        """
+        if not isinstance(supplied, Mapping) or set(supplied) != ADMISSION_KEYS:
+            raise JobRefused("INVALID_REQUEST")
+        saved = copy.deepcopy(dict(supplied))
+        if saved["tool"] != "watcher":
+            raise JobRefused("UNKNOWN_TOOL")
+        expected, confirmed = saved["expect_seal_digest"], saved["confirm_normal_run"]
+        if not isinstance(expected, str) or not _DIGEST.fullmatch(expected) or type(confirmed) is not bool:
+            raise JobRefused("INVALID_REQUEST")
+        preview = self.preview_watcher(saved["params"], observer).preview
+        if preview.seal_digest != expected:
+            raise JobRefused("PREVIEW_STALE")
+        if not confirmed:
+            raise JobRefused("CONFIRMATION_REQUIRED")
+        return preview.request
+
     def _prepare_watcher_spec(self, params, observer, *, preview, command=None):
         """Build trusted watcher inputs in the common bounded worker, not admit.
 
