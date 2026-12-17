@@ -15,6 +15,7 @@ from .jobs.store import JobRefused
 from .jobs.supervisor import SpawnUnconfirmed
 from .launch_registry import SUPPORTED_TOOLS, ParamRefused
 from .state_dir import StateDirRefused
+from .watcher_observer import FreshObservationRefused
 
 log = logging.getLogger("comic_automation.web")
 
@@ -60,7 +61,7 @@ def _refusal(exc: JobRefused):
 
 def dispatch(app, req):
     """Return a tool response, or None for a different route family."""
-    from .app import error_response, json_response
+    from .app import Response, error_response, json_response
 
     if req.path != "/api/tools" and not req.path.startswith("/api/tools/"):
         return None
@@ -92,11 +93,21 @@ def dispatch(app, req):
         if action == "preview":
             if set(body) != {"params"}:
                 raise JobRefused("INVALID_REQUEST")
+            if tool.id == "watcher":
+                observer = getattr(app, "watcher", None)
+                if observer is None:
+                    raise JobRefused("TOOL_UNAVAILABLE")
+                # Already encoded within the common worker before its final
+                # root recheck. Never re-seal/stat in this request thread.
+                preview = registry.preview_watcher(body["params"], observer)
+                return Response(200, body=preview.response)
             preview = registry.preview({"tool": tool.id, "params": body["params"]})
             r = preview.request
             return json_response({"seal_digest": preview.seal_digest, "display": preview.display,
                                   "dry_run": r.dry_run, "readonly": r.readonly, "effects": list(r.effects),
                                   "stop": tool.raw.get("stop")})
+        if tool.id == "watcher":
+            raise JobRefused("UNKNOWN_TOOL")  # Start/admission is a later unit.
         if set(body) != {"params", "seal_digest", "confirm_normal_run"}:
             raise JobRefused("INVALID_REQUEST")
         if jobs is None:
@@ -109,6 +120,6 @@ def dispatch(app, req):
         return json_response({"job_id": exc.job_id, "spawn": "unconfirmed"}, 202)
     except JobRefused as exc:
         return _refusal(exc)
-    except (StateDirRefused, OSError, sqlite3.Error):
+    except (FreshObservationRefused, StateDirRefused, OSError, sqlite3.Error):
         log.exception("Tool request unavailable")
         return error_response(503, "TOOL_UNAVAILABLE", "Tools are unavailable right now. Try refreshing.")

@@ -168,17 +168,16 @@ def test_list_and_detail(web):
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
 
 
-def test_the_watcher_schema_cannot_be_previewed_or_run_before_its_backend(web):
-    # Registering watcher.json must not open a launch path: preview and runs
-    # both go through LaunchRegistry.tool(), which refuses tools outside
-    # SUPPORTED_TOOLS. (This fixture's job double records a submit before its
-    # verifier runs, so the refusal code is the witness, not its call log.)
+def test_watcher_preview_requires_observer_and_runs_remain_unavailable(web):
+    # Preview now has a separate bounded backend, absent in this fixture.
+    # Runs must still refuse before even entering the supervisor.
     app, auth, csrf = web
     pv = call(app, "POST", "/api/tools/watcher/preview", headers=post_headers(auth, csrf), body={"params": {}})
-    assert pv.status == 404 and pv.json["error"] == "UNKNOWN_TOOL"
+    assert pv.status == 503 and pv.json["error"] == "TOOL_UNAVAILABLE"
     run = call(app, "POST", "/api/tools/watcher/runs", headers=post_headers(auth, csrf),
                body={"params": {}, "seal_digest": "0" * 64, "confirm_normal_run": True})
     assert run.status == 404 and run.json["error"] == "UNKNOWN_TOOL"
+    assert app.jobs.submitted == []
 
 
 def test_preview_then_run_admits_with_the_previewed_digest(web, library):
