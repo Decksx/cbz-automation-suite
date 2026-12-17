@@ -49,6 +49,25 @@ def test_noncanonical_or_cli_only_argv_refuses(fixture,tail):
         reg.reconstruct_watcher(saved,obs)
 
 
+@pytest.mark.parametrize('head', [
+    ['-X', 'utf8', '-m', 'scripts.other'],
+    ['-m', 'scripts.cbz_watcher'],
+    ['-X'],
+])
+def test_changed_invocation_head_refuses_before_parser_birth(fixture, monkeypatch, head):
+    reg, obs, *_ = fixture
+    saved = command(reg, obs)
+    saved['seal']['arguments'] = head
+    calls = []
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError('invalid invocation reached parser launch')
+    monkeypatch.setattr(parsed, 'collect_parsed', forbidden)
+    with pytest.raises(JobRefused, match='^ARGV_ROUND_TRIP_FAILED$'):
+        reg.reconstruct_watcher(saved, obs)
+    assert not calls
+
+
 @pytest.mark.parametrize('role',['source','registry','interpreter'])
 def test_changed_sealed_inputs_refuse_before_parser_birth(fixture,monkeypatch,role):
     reg,obs,source,schema,*_=fixture
