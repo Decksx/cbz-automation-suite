@@ -361,6 +361,55 @@ def test_timed_out_runner_worker_retains_claim_until_actual_cleanup(fixture):
     assert owner.claim._closed and obs._cache is None
 
 
+@pytest.mark.parametrize('attempt', [1, 2])
+def test_reconstruction_timeout_retains_observer_and_claim(fixture, monkeypatch, attempt):
+    _, spec, _, observer, store, start, calls, releases = fixture
+    db = store(watcher_start_observer=observer())
+    row = db.admit({})
+    entered, release = threading.Event(), threading.Event()
+    releases.append(release)
+    clock = [0.0]
+    obs = observer(clock=lambda: clock[0], budget=.05)
+    native_start = threading.Thread.start
+    def started(thread):
+        native_start(thread)
+        if thread.name == 'watcher-observation':
+            assert entered.wait(10), 'fixture worker did not enter'
+            clock[0] = 1.0  # expire only after a live worker is proven
+    monkeypatch.setattr(threading.Thread, 'start', started)
+    counts = []
+    def registry(command):
+        counts.append(True)
+        if len(counts) != attempt:
+            return spec
+        def held(deadline, cancelled):
+            entered.set()
+            assert release.wait(10), 'fixture release missing'
+            return spec
+        return obs._prepare_registry(held)
+    owner = start(db, row, obs, registry)
+    assert entered.is_set() and not calls and owner.row['state'] == 'refused'
+    for _ in range(5):
+        owner.tick()
+        assert not owner.done and not owner.claim._closed and owner.io is None
+    assert owner.watcher_start_observer is obs
+    release.set()
+    obs.wait_closed()
+    settle(owner)
+    assert owner.claim._closed and obs._cache is None
+
+
+def test_missing_observer_refuses_before_any_watcher_reconstruction(fixture):
+    _, _, _, observer, store, start, calls, _ = fixture
+    db = store(watcher_start_observer=observer())
+    row = db.admit({})
+    def forbidden(command):
+        raise AssertionError('parser must not run without an owned observer')
+    owner = start(db, row, None, forbidden)
+    assert not calls and owner.row['state'] == 'refused'
+    assert 'WATCHER_RUNNING:observation_unavailable' in owner.row['outcome']
+
+
 def test_ambiguous_native_attempt_after_both_gates_remains_uncertain(fixture, monkeypatch):
     _, _, _, observer, store, start, calls, _ = fixture
     db = store(watcher_start_observer=observer())
