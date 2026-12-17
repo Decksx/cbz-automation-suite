@@ -160,9 +160,10 @@ def test_tool_routes_require_a_session_and_csrf(web, library):
 def test_list_and_detail(web):
     app, auth, _ = web
     tools = call(app, "GET", "/api/tools", headers=auth).json["tools"]
-    # The watcher schema is registered ahead of its M6b backend (comic #237):
-    # listed, but not launchable, so the tools page filters it out.
-    assert {t["id"]: t["launchable"] for t in tools} == {"maintenance": True, "watcher": False}
+    # The watcher's preview has a backend (comic #275) but its Start doesn't
+    # yet: previewable, not launchable, so the page offers Preview without Run.
+    assert {t["id"]: (t["launchable"], t["previewable"]) for t in tools} == {
+        "maintenance": (True, True), "watcher": (False, True)}
     detail = call(app, "GET", "/api/tools/maintenance", headers=auth).json
     assert detail["defaults"]["dry_run"] is True and detail["schema"]["id"] == "maintenance"
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404

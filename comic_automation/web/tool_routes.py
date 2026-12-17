@@ -29,10 +29,18 @@ _MESSAGES = {
 }
 
 
+# Tools whose preview route works before their runs do. The watcher's preview
+# has its own bounded backend (comic #275), but Start is a later unit, so the
+# page may offer it for preview while keeping Run disabled. Previewing admits
+# nothing; `launchable` alone decides whether the page offers Run.
+PREVIEW_ONLY_TOOLS = frozenset({"watcher"})
+
+
 def _summary(tool) -> dict:
     return {"id": tool.id, "label": tool.raw.get("label", tool.id), "domain": tool.raw.get("domain"),
             "kind": tool.kind, "effects": tool.effects, "dry_run_supported": bool(tool.dry_run_param),
-            "launchable": tool.id in SUPPORTED_TOOLS}
+            "launchable": tool.id in SUPPORTED_TOOLS,
+            "previewable": tool.id in SUPPORTED_TOOLS or tool.id in PREVIEW_ONLY_TOOLS}
 
 
 def _refusal(exc: JobRefused):
