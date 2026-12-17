@@ -91,12 +91,20 @@ class Runner:
         A v2 watcher also requires its own trusted watcher_start_observer. This
         runner owns its cleanup until actual exit; never pass a shared server
         observer. Missing fresh authority refuses, with no zero-argument fallback.
+        The trusted registry must use this same observer for reconstruction;
+        ownership attaches before the first reconstruction attempt.
         """
         claim = store.claim(job_id, nonce, win32.current_identity())
         owner = cls(store, claim, limits=limits, clock=clock)
         attempted = False
         try:
             command = store.read_command(claim, owner.version)
+            if command.get("tool_id") == "watcher":
+                # Reconstruction shares this observer's bounded worker and may
+                # time out with cleanup still live. Attach ownership before its
+                # first use so pre-birth refusal cannot release the claim early.
+                from . import watcher_gate
+                owner.watcher_start_observer = watcher_gate.require_observer(watcher_start_observer)
             owner.spec = reconstruct(command, registry)
             disk = JobLogs(store, job_id).create_writer(claim)
             # Repeat both ledger binding and registry/file checks after log setup.
