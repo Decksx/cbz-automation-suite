@@ -213,7 +213,26 @@ class LaunchRegistry:
         """
         return self._prepare_watcher_spec(params, observer, preview=True)
 
-    def _prepare_watcher_spec(self, params, observer, *, preview):
+    def reconstruct_watcher(self, command: Mapping[str, Any], observer) -> LaunchSpec:
+        """Rebuild only saved argv through a fresh contained parser in the worker.
+
+        No browser parameters or cached namespace are authority. The result is
+        checked against the complete v2 seal before the final root recheck.
+        This trusted seam neither admits nor registers watcher launch routes.
+        """
+        if not isinstance(command, Mapping):
+            raise JobRefused("INVALID_COMMAND")
+        saved = copy.deepcopy(dict(command))
+        seal = saved.get("seal")
+        if (saved.get("tool_id") != "watcher" or not isinstance(seal, Mapping)
+                or type(seal.get("version")) is not int or seal["version"] != 2):
+            raise JobRefused("INVALID_COMMAND")
+        if (saved.get("kind") != "service" or saved.get("readonly") is not False
+                or saved.get("dry_run") is not False or saved.get("effects") != ["service"]):
+            raise JobRefused("WATCHER_START_CLASSIFICATION_CHANGED")
+        return self._prepare_watcher_spec({}, observer, preview=False, command=saved).spec
+
+    def _prepare_watcher_spec(self, params, observer, *, preview, command=None):
         """Build trusted watcher inputs in the common bounded worker, not admit.
 
         Fresh schema bytes, parameter resolution, native parser defaults under
@@ -230,6 +249,7 @@ class LaunchRegistry:
         from .watcher_observer import WatcherObserver
         from .watcher_paths import check_watcher_paths
         from .watcher_registry import _prepare_watcher
+        from .watcher_parsed_collect import collect_parsed, ParsedRefused
         if not isinstance(params, Mapping):
             raise JobRefused("INVALID_REQUEST")
         if type(observer) is not WatcherObserver:
@@ -240,6 +260,11 @@ class LaunchRegistry:
         def template(source_seal, deadline, cancelled):
             schema = self.schema_dir / "watcher.json"
             data = schema.read_bytes()
+            if command is not None:
+                if hashlib.sha256(data).hexdigest() != self._sealed(command["seal"], "registry"):
+                    raise JobRefused("LAUNCH_INPUT_CHANGED:registry")
+                if source_seal.sha256 != self._sealed(command["seal"], "source"):
+                    raise JobRefused("LAUNCH_INPUT_CHANGED:source")
             tool = tool_from_bytes(data, origin="watcher.json")
             if (tool.id != "watcher" or tool.module != "scripts.cbz_watcher"
                     or tool.parser != "scripts.cbz_watcher:build_argument_parser"
@@ -251,18 +276,37 @@ class LaunchRegistry:
             if source.name != "cbz_watcher.py" or source.parent.name != "scripts":
                 raise JobRefused("WATCHER_PREVIEW_SOURCE_CHANGED")
             cwd = source.parent.parent
-            values = self._resolved(tool, supplied)
             metadata.append(tool)
-            active = tuple(p.key for p in tool.params if p.type == "path"
-                           and values[p.key] is None and _active(p, values))
             interpreter = self.interpreter()
             environment = self.environment(interpreter)
             interpreter_seal = FileSeal("interpreter", interpreter, _sha256(interpreter))
-            try:
-                defaults = collect_defaults(interpreter, environment, cwd, source_seal.sha256,
-                                            active, deadline, cancelled)
-            except DefaultsRefused:
-                raise JobRefused("TOOL_UNAVAILABLE") from None
+            if command is not None:
+                seal = command["seal"]
+                if interpreter_seal.sha256 != self._sealed(seal, "interpreter"):
+                    raise JobRefused("LAUNCH_INPUT_CHANGED:interpreter")
+                if (seal.get("executable") != str(interpreter) or seal.get("cwd") != str(cwd)
+                        or seal.get("environment") != environment):
+                    raise JobRefused("RECONSTRUCTED_LAUNCH_CHANGED")
+                arguments = seal.get("arguments")
+                head = list(PREFIX) + ["-m", tool.module]
+                if not isinstance(arguments, list) or arguments[:len(head)] != head:
+                    raise JobRefused("ARGV_ROUND_TRIP_FAILED")
+                rest = arguments[len(head):]
+                try:
+                    defaults = collect_parsed(interpreter, environment, cwd, source_seal.sha256,
+                                             rest, deadline, cancelled)
+                    values = self._resolved(tool, supplied_from_parsed(tool, defaults, rest))
+                except (ParsedRefused, ParamRefused):
+                    raise JobRefused("ARGV_ROUND_TRIP_FAILED") from None
+            else:
+                values = self._resolved(tool, supplied)
+                active = tuple(p.key for p in tool.params if p.type == "path"
+                               and values[p.key] is None and _active(p, values))
+                try:
+                    defaults = collect_defaults(interpreter, environment, cwd, source_seal.sha256,
+                                                active, deadline, cancelled)
+                except DefaultsRefused:
+                    raise JobRefused("TOOL_UNAVAILABLE") from None
             # An adapter for get_default only: the actual parser was freshly
             # constructed in the helper; no parser/source import occurs here.
             parser = argparse.ArgumentParser(add_help=False)
@@ -271,6 +315,8 @@ class LaunchRegistry:
                 checked = check_watcher_paths(tool, values, parser, self.paths, **self.fs)
             except PathRefused as exc:
                 raise ParamRefused(exc.code, exc.key) from None
+            if command is not None and list(PREFIX) + emit_argv(tool, checked) != arguments:
+                raise JobRefused("ARGV_ROUND_TRIP_FAILED")
             return LaunchSpec(interpreter, PREFIX + tuple(emit_argv(tool, checked)), cwd,
                 environment, (interpreter_seal, source_seal,
                     FileSeal("registry", schema, hashlib.sha256(data).hexdigest())),
@@ -278,6 +324,9 @@ class LaunchRegistry:
 
         def project(prepared):
             spec = prepared.spec
+            if command is not None:
+                spec.validate(command)
+                return prepared
             request = VerifiedRequest(tool_id="watcher", operator=self.operator,
                 seal=spec.seal_document(), kind="service", readonly=False,
                 dry_run=False, effects=("service",))
@@ -288,7 +337,7 @@ class LaunchRegistry:
                 stop=metadata[0].raw["stop"], watch_folder=prepared.watch_folder)
             return WatcherPreview(result, _json(response).encode("utf-8"))
 
-        return _prepare_watcher(observer, template, project=project if preview else None)
+        return _prepare_watcher(observer, template, project=project if preview or command is not None else None)
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()
