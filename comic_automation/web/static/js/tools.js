@@ -9,7 +9,10 @@
 //     admitted with an unconfirmed start, refused, a server error or no answer
 //     at all, the preview is spent and the page never retries on its own,
 //     because a second admission could start the same job twice. Only a 4xx
-//     refusal is reported as "not started"; anything else may have admitted.
+//     refusal is reported as "not started"; anything else may have admitted;
+//   - a tool the server lists as previewable but not launchable (the watcher,
+//     until its Start lands) gets Preview only: Run stays disabled and no run
+//     request is ever sent for it.
 import { api } from "./api.js";
 import { h } from "./h.js";
 import { buildForm } from "./form.js";
@@ -23,6 +26,8 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
   let busy = false;
   let form = null;
   let toolId = null;
+  let canRun = false;            // the server's `launchable` for the loaded tool
+  let launchable = new Map();    // tool id -> launchable, from the tool list
   let preview = null;            // {params, snapshot, response} for the values on screen
 
   function controls() {
@@ -30,7 +35,7 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     $("tool-preview").disabled = busy || form === null;
     $("tool-pick").disabled = busy;
     const confirmed = preview !== null && (preview.response.dry_run || $("tool-confirm").checked);
-    $("tool-run").disabled = busy || !confirmed;
+    $("tool-run").disabled = busy || !canRun || !confirmed;
   }
 
   function notice(text) {
@@ -85,7 +90,8 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     $("tool-stop").textContent = writes
       ? `Once it starts, this run can't be stopped from the console. ${response.stop?.reason ?? ""}`.trim()
       : "A dry run reports what it would change and changes nothing.";
-    $("tool-confirm-row").hidden = !writes;      // unchecked by discardPreview: confirmation never carries over
+    // Nothing to confirm when Run can't be offered at all.
+    $("tool-confirm-row").hidden = !writes || !canRun;   // unchecked by discardPreview: confirmation never carries over
     $("tool-preview-panel").hidden = false;
     $("tool-preview-heading").focus();
   }
@@ -106,7 +112,8 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
         }
         preview = { params, snapshot: JSON.stringify(params), response };
         showPreview(response);
-        status(response.dry_run ? "Preview ready. Check the command, then run it." :
+        status(!canRun ? "Preview ready. Starting this tool from the console isn't available yet." :
+          response.dry_run ? "Preview ready. Check the command, then run it." :
           "Preview ready. This run changes files: confirm it before running.");
         announce("Preview ready");
       } catch (err) {
@@ -124,6 +131,9 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
 
   function doRun() {
     return guarded(async () => {
+      // A disabled button can still receive a dispatched click. A preview-only
+      // tool has no run route to send it to.
+      if (!canRun) return;
       // Edits that fire events already hid the panel. A value set without an
       // event (script, some autofill) did not, and must not run unpreviewed.
       if (preview === null || JSON.stringify(form.values()) !== preview.snapshot) {
@@ -168,6 +178,7 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
 
   async function load(id) {
     toolId = id;
+    canRun = launchable.get(id) === true;
     form = null;
     discardPreview();
     $("tool-form").hidden = true;
@@ -202,7 +213,9 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
 
   await guarded(async () => {
     try {
-      const tools = (await api("GET", "/api/tools")).tools.filter((tool) => tool.launchable);
+      const tools = (await api("GET", "/api/tools")).tools
+        .filter((tool) => tool.launchable === true || tool.previewable === true);
+      launchable = new Map(tools.map((tool) => [tool.id, tool.launchable === true]));
       if (tools.length === 0) {
         status("No tools can be run from the console yet.");
         return;
