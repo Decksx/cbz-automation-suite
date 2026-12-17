@@ -28,6 +28,7 @@ from comic_automation.web.tool_schema import load_registry, validate_tool
 from test_web_browser_smoke import browser, _login_url  # noqa: F401
 from test_web_tools_browser import console, SERVER_WORK_MS  # noqa: F401
 from test_web_watcher_schema import _tk_command
+from test_web_watcher_registry_construction import fixture as registry_fixture  # noqa: F401
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -339,6 +340,69 @@ def test_a_preview_only_watcher_previews_but_never_offers_or_sends_a_run(console
     expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
     expect(page.locator("#tool-preview-panel")).to_be_visible()   # not spent: nothing was sent
     assert runs == []
+
+
+@pytest.fixture
+def real_preview_console(tmp_path, registry_fixture):
+    """An in-process console whose tool list, detail and watcher preview are
+    the real routes over the temporary-root registry and observer (fake
+    watcher source, temporary roots, no real machine paths). Only the status
+    card and the jobs card are routed by the test; nothing here can admit."""
+    import threading
+    from types import SimpleNamespace
+    from comic_automation.web.server import _Handler, _Server
+    from web_support import make_app
+    reg, obs, source, *_ = registry_fixture
+    (tmp_path / "app").mkdir()
+    app = make_app(tmp_path / "app")
+    admitted = []
+    app.tools, app.watcher = reg, obs
+    app.jobs = SimpleNamespace(admit=lambda *a, **k: admitted.append(a) or pytest.fail("run admitted"))
+    server = _Server(("127.0.0.1", 0), _Handler)
+    server.set_app(app)
+    app.port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, name="test-console", daemon=True)
+    thread.start()
+    try:
+        yield {"port": app.port, "launcher_secret": app.secrets.launcher_secret}, source, admitted
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(10)
+
+
+def test_the_real_list_and_preview_offer_the_watcher_for_preview_only(browser, real_preview_console):
+    """The agreed end-to-end case (hive #8594, #278 review): no routed tool list,
+    detail or preview. The real list offers the watcher, picking it builds the
+    form from the real detail, Preview goes through the real bounded backend
+    over the temporary source, and the page shows that folder while keeping
+    Run disabled and sending nothing, even for a dispatched click."""
+    session, source, admitted = real_preview_console
+    page = browser.new_context(viewport={"width": 1280, "height": 1000}).new_page()
+    status_replies, requests = [], []
+    page.on("response", lambda r: status_replies.append(r) if r.url.endswith("/api/watcher") else None)
+    page.on("request", lambda r: requests.append((r.method, r.url)))
+    page.route("**/api/watcher", lambda route: _json(route, STATUS))
+    page.route("**/api/jobs*", lambda route: _json(route, {"jobs": [], "next": None}))
+    page.goto(_login_url(session))
+    # The temporary registry holds only watcher.json, so the real list offers
+    # just the watcher and the page loads it without a picker.
+    expect(page.locator("#tool-title")).to_have_text("CBZ Watcher", timeout=SERVER_WORK_MS)
+    assert page.eval_on_selector_all("#tool-pick option", "(os) => os.map((o) => o.value)") == ["watcher"]
+    page.click("#tool-preview")
+    expect(page.locator("#tool-preview-panel")).to_be_visible(timeout=SERVER_WORK_MS)
+    expect(page.locator("#tool-watch-folder")).to_have_text(str(source.parents[2] / "intake"))
+    expect(page.locator("#tool-mode")).to_have_text("NORMAL RUN: CHANGES FILES")
+    expect(page.locator("#tools-status")).to_have_text(
+        "Preview ready. Starting this tool from the console isn't available yet.")
+    expect(page.locator("#tool-confirm-row")).to_be_hidden()
+    expect(page.locator("#tool-run")).to_be_disabled()
+    page.dispatch_event("#tool-run", "click")
+    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+    assert [u for m, u in requests if "/runs" in u or u.endswith("/api/watcher/start")] == []
+    assert admitted == []
+    assert any(m == "POST" and u.endswith("/api/tools/watcher/preview") for m, u in requests)
+    assert status_replies and all(r.headers.get(MARK) == "1" for r in status_replies)
 
 
 def test_a_tool_neither_launchable_nor_previewable_is_not_offered(console, browser):
