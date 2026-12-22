@@ -182,17 +182,20 @@ def build_server(state: StateDir, port: int | None = None) -> tuple[_Server, Con
     server.set_app(app)
     app.port = server.server_address[1]
     try:
-        # M4c: the only production admission verifier and the trusted recovery
-        # outcome mapper. The watcher is reported unknown until M6 has a probe,
-        # so the store's §5.4 matrix admits read-only (dry-run) tasks only.
+        # Keep maintenance's legacy observation unknown. Watcher-only admission
+        # uses the shared observer's separate fresh-proof gate; never promote
+        # that negative evidence into a global maintenance permission.
         try:
             registry = LaunchRegistry(state.config.paths, state.config.python_executable)
         except SchemaError as exc:
             raise StateDirRefused(f"Tool schemas are invalid: {exc}") from None
-        server.supervisor = Supervisor(state, verifier=registry.verify_admission,
-                                       watcher_observation=watcher_unknown, outcome_mapper=exit_code_outcome)
         from .watcher_observer import WatcherObserver
+        from .registry_bindings import RegistryBindings
         app.watcher = WatcherObserver()
+        bindings = RegistryBindings(registry, app.watcher)
+        server.supervisor = Supervisor(state, verifier=bindings.verify,
+                                       watcher_start_observer=app.watcher,
+                                       watcher_observation=watcher_unknown, outcome_mapper=exit_code_outcome)
         app.jobs = server.supervisor
         app.tools = registry
         # A session file is a readiness capability. Never publish it before

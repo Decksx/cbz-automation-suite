@@ -14,6 +14,8 @@ from comic_automation.web.jobs.launch_spec import reconstruct as runner_reconstr
 from comic_automation.web.jobs.store import JobRefused
 from comic_automation.web.state_dir import STATE_DIR_ENV
 from comic_automation.web.launch_registry import LaunchRegistry, exit_code_outcome, watcher_unknown
+from comic_automation.web.registry_bindings import RegistryBindings
+from comic_automation.web.watcher_observer import WatcherObserver
 from test_web_job_store import ledger  # noqa: F401  (fixture)
 from test_web_recovery import dead  # noqa: F401  (fixture)
 from test_web_runner_receipts import finished, publish  # noqa: F401  (fixture)
@@ -25,7 +27,12 @@ def test_the_real_server_wires_the_production_verifier_watcher_and_outcome_mappe
     state, _, _ = ledger
     http, app = server.build_server(state, 0)
     try:
-        assert app.jobs.store.verifier == app.tools.verify_admission
+        verifier = app.jobs.store.verifier
+        binding = getattr(verifier, '__self__', None)
+        assert type(binding) is RegistryBindings
+        assert verifier.__func__ is RegistryBindings.verify
+        assert binding.registry is app.tools and binding.observer is app.watcher
+        assert app.jobs.store.watcher_start_observer is app.watcher
         assert app.jobs.store.watcher_observation is watcher_unknown
         assert app.jobs.outcome_mapper is exit_code_outcome
     finally:
@@ -49,8 +56,9 @@ def test_runner_main_reconstructs_with_the_production_registry(ledger, monkeypat
         def run(self):
             return {"state": "succeeded"}
 
-    def start(store_, job_id, nonce, *, registry=None, **_):
+    def start(store_, job_id, nonce, *, registry=None, watcher_start_observer=None, **_):
         seen["registry"] = registry
+        seen["observer"] = watcher_start_observer
         return Started()
 
     st = state.path.stat()
@@ -59,7 +67,12 @@ def test_runner_main_reconstructs_with_the_production_registry(ledger, monkeypat
     monkeypatch.setattr(r.Runner, "start", start)
     assert r.main(["0" * 26, "0" * 32]) == 0
     bound = seen["registry"]
-    assert isinstance(getattr(bound, "__self__", None), LaunchRegistry) and bound.__name__ == "reconstruct"
+    binding = getattr(bound, '__self__', None)
+    assert type(binding) is RegistryBindings
+    assert bound.__func__ is RegistryBindings.reconstruct
+    assert type(binding.registry) is LaunchRegistry
+    assert type(binding.observer) is WatcherObserver
+    assert binding.observer is seen['observer']
 
 
 def test_the_spawned_runner_environment_reconstructs_the_sealed_launch(tmp_path, monkeypatch):

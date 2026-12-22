@@ -353,10 +353,20 @@ def main(argv=None):
     # environment, entry source, schema, a now-disallowed path) makes
     # reconstruction differ from the seal, so the claim refuses; nothing relaunches.
     from ..launch_registry import LaunchRegistry
-    registry = LaunchRegistry(state.config.paths, state.config.python_executable)
-    runner = Runner.start(JobStore(state), args.job_id, args.nonce, registry=registry.reconstruct)
-    row = runner.run()
-    return 0 if row and row["state"] == "succeeded" else 2
+    from ..registry_bindings import RegistryBindings
+    from ..watcher_observer import WatcherObserver
+    observer = WatcherObserver()  # private to this host; never the server's
+    try:
+        registry = LaunchRegistry(state.config.paths, state.config.python_executable)
+        bindings = RegistryBindings(registry, observer)
+        runner = Runner.start(JobStore(state), args.job_id, args.nonce,
+                              registry=bindings.reconstruct, watcher_start_observer=observer)
+        row = runner.run()
+        return 0 if row and row["state"] == "succeeded" else 2
+    finally:
+        # Also retain failed startup/reconstruction work before process exit.
+        if not observer.close():
+            observer.wait_closed()
 
 
 if __name__ == "__main__":
