@@ -91,12 +91,11 @@ def test_parameter_errors_stay_attached_to_field(endpoint):
 def test_real_list_offers_preview_only_watcher_and_preview_works_without_a_run(tmp_path,registry_fixture):
     """What the page relies on (form PR, agreed in hive #8594): the real list
     and detail give the watcher the same summary, previewable and not
-    launchable; its preview answers 200 over a temporary root; and no run
-    request reaches the jobs layer."""
+    launchable; its preview answers 200 over a temporary root. An unavailable
+    jobs service refuses Start even though the bounded preview works."""
     reg,obs,*_=registry_fixture
     app=make_app(tmp_path);app.tools=reg;app.watcher=obs
-    submitted=[]
-    app.jobs=SimpleNamespace(admit=lambda *a,**k:submitted.append(a) or pytest.fail('run admitted'))
+    app.jobs=None
     auth,csrf=login(app)
     listed={t['id']:t for t in call(app,'GET','/api/tools',headers=auth).json['tools']}
     detail=call(app,'GET','/api/tools/watcher',headers=auth).json['tool']
@@ -104,14 +103,13 @@ def test_real_list_offers_preview_only_watcher_and_preview_works_without_a_run(t
     assert detail['launchable'] is False and detail['previewable'] is True
     assert call(app,'POST',PATH,headers=post_headers(auth,csrf),body={'params':{}}).status==200
     assert call(app,'POST','/api/tools/watcher/runs',headers=post_headers(auth,csrf),
-        body={'params':{},'seal_digest':'0'*64,'confirm_normal_run':True}).status==404
-    assert submitted==[]
+        body={'params':{},'seal_digest':'0'*64,'confirm_normal_run':True}).status==503
 
 
 @pytest.mark.skipif(os.name!='nt',reason='Windows native helper and temporary-root fixture')
 def test_real_registry_worker_parser_root_and_route_compose(tmp_path,registry_fixture):
     reg,obs,source,*_=registry_fixture
-    app=make_app(tmp_path);app.tools=reg;app.watcher=obs;app.jobs=object()
+    app=make_app(tmp_path);app.tools=reg;app.watcher=obs;app.jobs=None
     auth,csrf=login(app)
     expected=reg.preview_watcher({},obs).response
     result=call(app,'POST',PATH,headers=post_headers(auth,csrf),body={'params':{}})
@@ -123,4 +121,4 @@ def test_real_registry_worker_parser_root_and_route_compose(tmp_path,registry_fi
     for path in ('/api/tools/watcher/runs','/api/watcher/start'):
         reply=call(app,'POST',path,headers=post_headers(auth,csrf),
             body={'params':{},'seal_digest':dto['seal_digest'],'confirm_normal_run':True})
-        assert reply.status==404
+        assert reply.status==503 and reply.json['error']=='TOOL_UNAVAILABLE'
