@@ -136,7 +136,31 @@
             <button id="library-prev" type="button" disabled>Previous page</button>
             <button id="library-next" type="button" disabled>Next page</button>
           </div>
-          <p class="hint">Search only reads the index. Moving or quarantining the matches comes in the next step.</p>
+        </section>
+        <section id="library-plan" aria-labelledby="library-plan-heading" hidden>
+          <h3 id="library-plan-heading">Plan a move or quarantine of every match</h3>
+          <p class="hint">Nothing moves from this page. Run the command below to write a plan; it only reads the
+            library. The plan lists every book and prints the apply command, which needs the watcher and Camelia stopped.</p>
+          <div class="field">
+            <label for="library-plan-action">Action</label>
+            <select id="library-plan-action">
+              <option value="quarantine">Quarantine (move off the library for 30 days)</option>
+              <option value="move">Move to another library</option>
+            </select>
+          </div>
+          <div id="library-plan-quarantine-row" class="field">
+            <label for="library-plan-quarantine">Quarantine under</label>
+            <select id="library-plan-quarantine"></select>
+          </div>
+          <div id="library-plan-library-row" class="field" hidden>
+            <label for="library-plan-library">Move into library</label>
+            <select id="library-plan-library"></select>
+          </div>
+          <div class="field">
+            <label for="library-plan-mirror">Backup mirror whose copies go too (leave empty if none)</label>
+            <input id="library-plan-mirror" type="text" value="F:\comics-backup" autocomplete="off">
+          </div>
+          <pre id="library-plan-command" class="command" tabindex="0" aria-label="Command that writes the plan"></pre>
         </section>
       </section>
       <section class="card" aria-labelledby="server-heading">
