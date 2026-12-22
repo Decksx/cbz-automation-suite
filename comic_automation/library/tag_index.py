@@ -45,6 +45,7 @@ from comic_automation.database import dal
 from comic_automation.library.exclusions import iter_paths_excluding_directories
 
 TAG_FIELDS = ("tags", "genre")
+MATCH_MODES = ("exact", "contains")
 _SEPARATORS = re.compile(r"[,;]")
 _WHITESPACE = re.compile(r"\s+")
 COMMIT_EVERY = 500
@@ -295,18 +296,23 @@ def search(
     *,
     field: str | None = None,
     root: str | None = None,
+    match: str = "exact",
     limit: int = 200,
     offset: int = 0,
 ) -> dict:
-    """Books carrying every tag in ``tags`` (AND), newest index rows first.
+    """Books carrying every tag in ``tags`` (AND), ordered by path.
 
-    ``field`` restricts matching to ``tags`` or ``genre``; ``root`` restricts
-    to one library root. Returns ``{"total": n, "books": [...]}`` where each
-    book lists its display tags per field.
+    ``match="contains"`` matches any tag whose key contains the given text,
+    so ``ai generated`` also finds ``Other: AI Generated``. ``field``
+    restricts matching to ``tags`` or ``genre``; ``root`` restricts to one
+    library root. Returns ``{"total": n, "books": [...]}`` where each book
+    lists its display tags per field.
     """
     keys = [tag_key(tag) for tag in tags if tag_key(tag)]
     if not keys:
         raise ValueError("Give at least one tag to search for")
+    if match not in MATCH_MODES:
+        raise ValueError(f"match must be one of {MATCH_MODES}")
     if field is not None and field not in TAG_FIELDS:
         raise ValueError(f"field must be one of {TAG_FIELDS}")
     if not 1 <= limit <= 1000 or offset < 0:
@@ -314,8 +320,12 @@ def search(
     clauses = []
     params: list = []
     for key in keys:
-        clause = "EXISTS (SELECT 1 FROM book_tags t WHERE t.book_id=b.id AND t.tag_key=?"
-        params.append(key)
+        if match == "contains":
+            clause = "EXISTS (SELECT 1 FROM book_tags t WHERE t.book_id=b.id AND t.tag_key LIKE ? ESCAPE '\\'"
+            params.append("%" + _like_escape(key) + "%")
+        else:
+            clause = "EXISTS (SELECT 1 FROM book_tags t WHERE t.book_id=b.id AND t.tag_key=?"
+            params.append(key)
         if field:
             clause += " AND t.field=?"
             params.append(field)
@@ -350,11 +360,38 @@ def tag_counts(database: str | Path, prefix: str = "", *, limit: int = 50) -> li
             """SELECT tag_key, MIN(tag) AS tag, COUNT(DISTINCT book_id) AS books
                FROM book_tags WHERE tag_key LIKE ? ESCAPE '\\'
                GROUP BY tag_key ORDER BY books DESC, tag_key LIMIT ?""",
-            (tag_key(prefix).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit),
+            (_like_escape(tag_key(prefix)) + "%", limit),
         ).fetchall()
     finally:
         db.close()
     return [dict(row) for row in rows]
+
+
+def _like_escape(text: str) -> str:
+    """Escape LIKE wildcards so user text matches literally (ESCAPE '\\')."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def index_status(database: str | Path) -> dict:
+    """How fresh the index is: book count and the last finished scan.
+
+    Raises ``FileNotFoundError`` when no index has been built at this path.
+    """
+    db = connect(database, readonly=True)
+    try:
+        books = db.execute("SELECT COUNT(*) FROM books").fetchone()[0]
+        errors = db.execute("SELECT COUNT(*) FROM books WHERE status='error'").fetchone()[0]
+        last = db.execute(
+            """SELECT finished_at, roots, seen, added, updated, removed, errors, unstable
+               FROM scans WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"""
+        ).fetchone()
+    finally:
+        db.close()
+    return {
+        "books": books,
+        "unreadable": errors,
+        "last_scan": ({**dict(last), "roots": json.loads(last["roots"])} if last else None),
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -370,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
     found = sub.add_parser("search", help="books carrying every given tag")
     found.add_argument("--tag", action="append", required=True)
     found.add_argument("--field", choices=TAG_FIELDS)
+    found.add_argument("--match", choices=MATCH_MODES, default="exact")
     found.add_argument("--root")
     found.add_argument("--limit", type=int, default=200)
     found.add_argument("--offset", type=int, default=0)
@@ -388,7 +426,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(summary.as_dict(), ensure_ascii=False))
     elif args.command == "search":
         print(json.dumps(search(args.database, args.tag, field=args.field, root=args.root,
-                                limit=args.limit, offset=args.offset), ensure_ascii=False))
+                                match=args.match, limit=args.limit, offset=args.offset), ensure_ascii=False))
     else:
         print(json.dumps(tag_counts(args.database, args.prefix, limit=args.limit), ensure_ascii=False))
     return 0
