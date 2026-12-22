@@ -51,6 +51,16 @@ entry is no longer needed and can go in the same change. Previewing admits
 nothing, but it does read the real watcher source and roots, so it is live on
 whichever console build serves it.
 
+**Staged HTTP delivery (2026-12-22).** The two authenticated Start aliases
+land before catalogue activation and exact ownership projection. They call
+one supervisor service through RegistryBindings, with fresh admission and
+pre-birth proof unchanged. SUPPORTED_TOOLS remains maintenance-only so no
+generic registry path can import the watcher in the parent. The watcher page
+stays preview-only until the subsequent metadata/browser integration slice;
+that UI flag is not an HTTP admission gate. A console serving the new routes
+can accept an explicitly authenticated Start POST. This is source delivery,
+not desktop rollout or detached acceptance. No new Stop control is provided.
+
 Do not replace the server's callback globally with a fresh negative result:
 that would also allow writing maintenance jobs. M6b grants absence authority
 only to a registry-verified `tool_id=watcher`, `kind=service`, `readonly=false`,
