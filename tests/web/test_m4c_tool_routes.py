@@ -169,15 +169,15 @@ def test_list_and_detail(web):
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
 
 
-def test_watcher_preview_requires_observer_and_runs_remain_unavailable(web):
-    # Preview now has a separate bounded backend, absent in this fixture.
-    # Runs must still refuse before even entering the supervisor.
+def test_watcher_preview_and_start_require_the_trusted_observer(web):
+    # Both bounded paths need the server's observer, absent in this fixture.
+    # Refuse before entering its maintenance-only fake supervisor.
     app, auth, csrf = web
     pv = call(app, "POST", "/api/tools/watcher/preview", headers=post_headers(auth, csrf), body={"params": {}})
     assert pv.status == 503 and pv.json["error"] == "TOOL_UNAVAILABLE"
     run = call(app, "POST", "/api/tools/watcher/runs", headers=post_headers(auth, csrf),
                body={"params": {}, "seal_digest": "0" * 64, "confirm_normal_run": True})
-    assert run.status == 404 and run.json["error"] == "UNKNOWN_TOOL"
+    assert run.status == 503 and run.json["error"] == "TOOL_UNAVAILABLE"
     assert app.jobs.submitted == []
 
 

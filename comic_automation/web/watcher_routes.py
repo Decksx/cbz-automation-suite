@@ -1,10 +1,13 @@
-"""Read-only watcher status after the existing Host/session/browser-key gates."""
+"""Watcher status and Start after the existing common request security gates."""
 from .watcher_observer import unknown
 
 
 def dispatch(app, req):
-    """Accept only a parameter-free GET; no HEAD/OPTIONS observation shortcut."""
+    """Keep parameter-free status distinct from the shared POST Start service."""
     from .app import error_response, json_response
+    if req.path == '/api/watcher/start':
+        from .tool_routes import start_watcher
+        return start_watcher(app, req)
     if req.path != '/api/watcher':
         return None
     if req.method != 'GET':
