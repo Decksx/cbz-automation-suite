@@ -1,8 +1,10 @@
 // Dashboard shell: who is signed in, the read-only watcher card (M6a), the tool
-// runner (M5), job history, server facts and the effective configuration.
+// runner (M5), job history, library tag search, server facts and the effective
+// configuration.
 import { api, loadSession } from "./api.js";
 import { h } from "./h.js";
 import { startJobs } from "./jobs.js";
+import { startLibrary } from "./library.js";
 import { startTools } from "./tools.js";
 import { startWatcher } from "./watcher.js";
 
@@ -45,6 +47,8 @@ async function start() {
     // Not awaited: a slow or failed watcher check shows on its own card and
     // must not hold up the tool runner or job history.
     startWatcher({ announce });
+    // Not awaited either: a missing or slow tag index stays on its own card.
+    startLibrary({ announce });
     const jobs = await startJobs();
     // An admitted job opens in the Jobs card. openJob arrives with the D4 job
     // view (#225); until then the tool card names the job and nothing opens.

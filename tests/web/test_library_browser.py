@@ -1,0 +1,67 @@
+"""The library tag search card in the installed Edge, against a real server.
+
+Proves what the route tests can't: the card finds the index, a search shows
+the matching books and their count, paging moves through them, and a series
+name carrying markup is shown as text. Skipped without Playwright or Edge.
+"""
+from __future__ import annotations
+
+import zipfile
+from xml.sax.saxutils import escape
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+from comic_automation.library.tag_index import update_index  # noqa: E402
+from test_web_browser_smoke import _login_url, browser  # noqa: E402,F401  (shared Edge fixture)
+from test_web_server import _reap, _start, _wait_for_session  # noqa: E402
+from web_support import private_dir  # noqa: E402
+
+
+def _book(path, tags, series=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series = escape(series or path.stem)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("001.jpg", b"page")
+        archive.writestr("ComicInfo.xml", f"<ComicInfo><Series>{series}</Series><Tags>{tags}</Tags></ComicInfo>")
+
+
+@pytest.fixture
+def library_console(tmp_path):
+    comix = tmp_path / "Comix"
+    for n in range(105):
+        _book(comix / f"Series {n:03}.cbz", "Color, Other: AI Generated" if n % 2 else "Color")
+    _book(comix / "!markup.cbz", "Color", series="<b>bold</b>")
+    state = private_dir(tmp_path / "web-console", f"[paths]\nlibrary = ['{comix}']\n")
+    update_index(state / "library" / "tag_index.sqlite3", [comix])
+    proc = _start(state)
+    try:
+        yield _wait_for_session(state, proc)
+    finally:
+        _reap(proc)
+
+
+def test_search_shows_counts_pages_and_plain_text_names(library_console, browser):  # noqa: F811
+    page = browser.new_context().new_page()
+    page.goto(_login_url(library_console))
+    expect = sync_api.expect
+    expect(page.locator("#library-status")).to_contain_text("106 books indexed")
+
+    page.fill("#library-tags", "color")
+    page.click("#library-search")
+    expect(page.locator("#library-count")).to_have_text("106 books match. Showing 1-100.")
+    expect(page.locator("#library-rows tr")).to_have_count(100)
+    # "!" sorts before letters, so the markup-named book is first, shown as text.
+    first = page.locator("#library-rows tr").first.locator("td").nth(1)
+    expect(first).to_have_text("<b>bold</b>")
+    assert page.locator("#library-rows b").count() == 0
+
+    page.click("#library-next")
+    expect(page.locator("#library-count")).to_have_text("106 books match. Showing 101-106.")
+    expect(page.locator("#library-next")).to_be_disabled()
+
+    page.select_option("#library-match", "contains")
+    page.fill("#library-tags", "ai generated")
+    page.click("#library-search")
+    expect(page.locator("#library-count")).to_have_text("52 books match. Showing 1-52.")

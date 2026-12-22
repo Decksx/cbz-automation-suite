@@ -248,6 +248,10 @@ class ConsoleApp:
         tool_response = tool_dispatch(self, req)
         if tool_response is not None:
             return tool_response
+        from .library_routes import dispatch as library_dispatch  # read-only tag search
+        library_response = library_dispatch(self, req)
+        if library_response is not None:
+            return library_response
         handler = self.routes.get(("GET" if method == "HEAD" else method, path))
         if handler is None:
             if any(p == path for (_, p) in self.routes):

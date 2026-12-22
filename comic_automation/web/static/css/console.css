@@ -85,3 +85,6 @@ fieldset.group { display: grid; gap: .9rem; }
 
 @media (max-width: 48rem) { .shell { grid-template-columns: 1fr; } .sidenav { border-right: 0; border-bottom: 1px solid var(--border); } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Library tag search: long file paths wrap instead of widening the table. */
+.path { overflow-wrap: anywhere; }

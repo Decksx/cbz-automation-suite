@@ -17,6 +17,7 @@
         <li><a href="#watcher-heading">Watcher</a></li>
         <li><a href="#tools-heading">Run a tool</a></li>
         <li><a href="#jobs-heading">Jobs</a></li>
+        <li><a href="#library-heading">Library tags</a></li>
       </ul>
       <p class="nav-note">Plan review is coming next.</p>
     </nav>
@@ -87,6 +88,55 @@
           <h3>Events</h3><ol id="job-events"></ol>
           <p id="job-events-empty" hidden>No events on this page.</p>
           <button id="job-events-more" type="button" disabled>Later events</button>
+        </section>
+      </section>
+      <section id="library" class="card" aria-labelledby="library-heading" aria-busy="false">
+        <h2 id="library-heading">Library tags</h2>
+        <p id="library-status" class="hint" role="status">Sign in to search the library.</p>
+        <p id="library-notice" class="notice" role="alert" hidden></p>
+        <div id="library-command-row" hidden>
+          <pre id="library-command" class="command" tabindex="0" aria-label="Command to build the tag index"></pre>
+        </div>
+        <form id="library-form" novalidate hidden>
+          <div class="field">
+            <label for="library-tags">Tags (separate several with commas; a book must have all of them)</label>
+            <input id="library-tags" type="text" list="library-suggestions" autocomplete="off" maxlength="2000">
+            <datalist id="library-suggestions"></datalist>
+          </div>
+          <div class="field">
+            <label for="library-match">Match</label>
+            <select id="library-match">
+              <option value="exact">Exact tag</option>
+              <option value="contains">Tag contains the text</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="library-field">Field</label>
+            <select id="library-field">
+              <option value="">Tags or Genre</option>
+              <option value="tags">Tags only</option>
+              <option value="genre">Genre only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="library-root">Library</label>
+            <select id="library-root"></select>
+          </div>
+          <div class="actions"><button id="library-search" type="submit">Search</button></div>
+        </form>
+        <section id="library-results" aria-labelledby="library-count" hidden>
+          <p id="library-count" tabindex="-1"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Matching books">
+            <table class="grid"><caption class="visually-hidden">Matching books</caption>
+              <thead><tr><th scope="col">File</th><th scope="col">Series or title</th><th scope="col">Tags and genre</th></tr></thead>
+              <tbody id="library-rows"></tbody>
+            </table>
+          </div>
+          <div class="actions">
+            <button id="library-prev" type="button" disabled>Previous page</button>
+            <button id="library-next" type="button" disabled>Next page</button>
+          </div>
+          <p class="hint">Search only reads the index. Moving or quarantining the matches comes in the next step.</p>
         </section>
       </section>
       <section class="card" aria-labelledby="server-heading">
