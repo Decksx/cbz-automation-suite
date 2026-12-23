@@ -189,9 +189,9 @@ def build_server(state: StateDir, port: int | None = None) -> tuple[_Server, Con
             registry = LaunchRegistry(state.config.paths, state.config.python_executable)
         except SchemaError as exc:
             raise StateDirRefused(f"Tool schemas are invalid: {exc}") from None
-        from .watcher_observer import WatcherObserver
+        from .watcher_observer import build_observer
         from .registry_bindings import RegistryBindings
-        app.watcher = WatcherObserver()
+        app.watcher = build_observer(state.path, state.identity)
         bindings = RegistryBindings(registry, app.watcher)
         server.supervisor = Supervisor(state, verifier=bindings.verify,
                                        watcher_start_observer=app.watcher,
