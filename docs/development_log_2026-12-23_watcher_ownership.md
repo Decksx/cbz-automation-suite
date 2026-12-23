@@ -1,5 +1,21 @@
 # Watcher ownership evidence composition — 2026-12-23
 
+## Scan-kind witness correction
+
+Claude's review of d959e96 found that removing only the definite-kind predicate
+survived. Existing non-definite scan cases had no PID, so the independent PID
+check refused them. The scan parametrize now also includes suspicious, unknown
+and clear evidence carrying the fixture child's matching PID. All three must
+refuse before native calls. This raises the composition case count from 35 to
+38; production code is unchanged.
+
+Fresh ownership and claim regression: 53 passed in 13.25 seconds. Removing only
+scan.kind != 'definite' in memory fails exactly the three new cases; the other
+six scan cases pass. The earlier whole-scan-gate control remains historical and
+did not isolate this predicate. Diff check passed. Claude owns fresh exact-commit
+review, both CI events, connector and pinned merge. The optional bool-PID and
+post-runner live() survivors remain low findings as assessed in review 8012780678.
+
 OwnershipReader combines the real candidate/command/source/root reader with
 the runner byte-lock reader, exact runner observation, exact child membership
 and a definite scan PID. All dependencies are trusted factory inputs, and both
