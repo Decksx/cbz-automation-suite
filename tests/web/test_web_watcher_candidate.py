@@ -6,7 +6,7 @@ import time
 import pytest
 from comic_automation.database import dal
 from comic_automation.web import state_dir
-from comic_automation.web.jobs.store import _SCHEMA, JobStore
+from comic_automation.web.jobs.store import _SCHEMA, HOLDING, JobStore
 from comic_automation.web.watcher_candidate import CandidateReader, CandidateRefused
 
 JOB='01MAFJ8NP2540YWYZA123R5ETD'
@@ -138,3 +138,79 @@ def test_missing_database_is_never_created_as_an_empty_ledger(ledger):
     reader,_,path=ledger;path.unlink()
     with pytest.raises(CandidateRefused,match='candidate_unavailable'):read(reader)
     assert not path.exists()
+
+
+@pytest.mark.parametrize('state',HOLDING)
+def test_every_holding_state_remains_a_candidate(ledger,state):
+    reader,change,_=ledger;change('UPDATE jobs SET state=?',(state,))
+    candidate=read(reader)
+    assert candidate is not None and candidate.state==state and candidate.job_id==JOB
+
+
+def test_over_budget_deadline_refuses_before_io(ledger,monkeypatch):
+    reader,_,_=ledger;reader.clock=lambda:0.
+    monkeypatch.setattr(reader,'_home',lambda:pytest.fail('over-budget request touched the home'))
+    with pytest.raises(CandidateRefused,match='candidate_timeout'):
+        reader.read(5.001,threading.Event())
+
+
+@pytest.mark.parametrize('column,value',[
+    ('job_id',JOB),('nonce','a'*32),('seal_digest','b'*64),('command_digest','c'*64),
+    ('runner_created_at','101'),('child_created_at','102'),
+    ('job_object_name','Local\\cbz-console-'+JOB),('effects_json','["service"]')])
+def test_nul_suffix_never_hides_a_generation_change(ledger,column,value):
+    reader,change,_=ledger;candidate=read(reader)
+    change(f'UPDATE jobs SET {column}=?',(value+'\0changed',))
+    with pytest.raises(CandidateRefused):
+        reader.unchanged(candidate,time.monotonic()+5,threading.Event())
+
+
+def test_nul_pin_and_invalid_utf8_refuse(ledger):
+    reader,change,_=ledger
+    change('UPDATE console_meta SET value=?',(f'{reader.identity[0]}:{reader.identity[1]}\0changed',))
+    with pytest.raises(CandidateRefused):read(reader)
+    change('UPDATE console_meta SET value=?',(f'{reader.identity[0]}:{reader.identity[1]}',))
+    change('UPDATE jobs SET nonce=?',(b'\xff',))
+    with pytest.raises(CandidateRefused):read(reader)
+
+
+def test_progress_handler_interrupts_the_sql_vm(ledger,monkeypatch):
+    reader,_,path=ledger;cancelled=threading.Event();errors=[];interrupts=[]
+    with dal.connection_scope(path) as db:
+        row=dict(db.execute('SELECT * FROM jobs').fetchone());columns=tuple(row)
+        values=[]
+        for i in range(2000):
+            item=dict(row,admission_seq=None,job_id=f'non-watcher-{i}',tool_id='maintenance')
+            values.append(tuple(item[k] for k in columns))
+        db.executemany('INSERT INTO jobs VALUES ('+','.join('?' for _ in columns)+')',values)
+    original=dal.open_connection
+    class Cursor:
+        def __init__(self,cursor):self.cursor=cursor
+        def fetchone(self):return self.cursor.fetchone()
+        def fetchall(self):
+            try:return self.cursor.fetchall()
+            except sqlite3.OperationalError as exc:
+                errors.append(str(exc));raise
+    class Tracked:
+        def __init__(self,db):self.db=db
+        def execute(self,*args):
+            try:return Cursor(self.db.execute(*args))
+            except sqlite3.OperationalError as exc:
+                errors.append(str(exc));raise
+        def set_progress_handler(self,callback,steps):
+            def progress():
+                result=callback();interrupts.append(result);return result
+            self.db.set_progress_handler(progress,steps)
+        def close(self):self.db.close()
+    def opened(*args,**kwargs):
+        db=original(*args,**kwargs)
+        # Cancel from an executing SQL function, not before read() starts.
+        def bounded(value,start,size):
+            cancelled.set()
+            return None if value is None else value[start-1:start-1+size]
+        db.create_function('substr',3,bounded)
+        return Tracked(db)
+    monkeypatch.setattr(dal,'open_connection',opened)
+    with pytest.raises(CandidateRefused,match='candidate_unavailable'):
+        reader.read(time.monotonic()+5,cancelled)
+    assert errors==['interrupted'] and 1 in interrupts
