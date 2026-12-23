@@ -2,7 +2,6 @@
 from dataclasses import FrozenInstanceError
 import sqlite3
 import threading
-import time
 import pytest
 from comic_automation.database import dal
 from comic_automation.web import state_dir
@@ -10,6 +9,18 @@ from comic_automation.web.jobs.store import _SCHEMA, HOLDING, JobStore, _json
 from comic_automation.web.watcher_candidate import CandidateReader, CandidateRefused
 
 JOB='01MAFJ8NP2540YWYZA123R5ETD'
+
+
+class FixtureClock:
+    """Keep filesystem/SQLite fixture work independent of host scheduling."""
+    def __init__(self):
+        self.now = 0.
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 @pytest.fixture
@@ -26,21 +37,33 @@ def ledger(tmp_path,monkeypatch):
           runner_pid,runner_created_at,runner_session_id,child_pid,child_created_at,job_object_name)
           VALUES (?,?, 'watcher','fixture','service',0,0,'["service"]','{}',?,?,'running',3,1,2,3,11,'101',1,12,'102',?)''',
           (JOB,'a'*32,'b'*64,'c'*64,'Local\\cbz-console-'+JOB))
-    reader=CandidateReader(tmp_path,identity)
+    reader=CandidateReader(tmp_path,identity,clock=FixtureClock())
     def change(sql,args=()):
         with dal.connection_scope(path) as db:db.execute(sql,args)
     return reader,change,path
 
 
-def read(reader):return reader.read(time.monotonic()+5,threading.Event())
+def read(reader):return reader.read(reader.clock()+5,threading.Event())
+
+
+def test_fixture_io_spends_no_budget_until_clock_is_advanced(ledger):
+    reader,_,_=ledger
+    # Pin the shared fixture's clock contract, including the generation reread.
+    assert reader.clock()==0
+    candidate=reader.read(5,threading.Event())
+    assert reader.unchanged(candidate,5,threading.Event())
+    assert reader.clock()==0
+    reader.clock.advance(6)
+    with pytest.raises(CandidateRefused,match='candidate_timeout'):
+        reader.read(5,threading.Event())
 
 
 def test_snapshot_is_immutable_and_same_generation_can_be_rechecked(ledger):
     reader,_,_=ledger;candidate=read(reader)
     assert candidate.job_id==JOB and candidate.runner.pid==11 and candidate.child.pid==12
-    assert reader.unchanged(candidate,time.monotonic()+5,threading.Event())
+    assert reader.unchanged(candidate,reader.clock()+5,threading.Event())
     with pytest.raises(FrozenInstanceError):candidate.nonce='foreign'
-    assert not reader.unchanged({},time.monotonic()+5,threading.Event())
+    assert not reader.unchanged({},reader.clock()+5,threading.Event())
 
 
 @pytest.mark.parametrize('column,value', [('nonce','d'*32),('state_version',4),('state','uncertain'),
@@ -49,7 +72,7 @@ def test_snapshot_is_immutable_and_same_generation_can_be_rechecked(ledger):
 def test_generation_or_identity_change_cannot_match(ledger,column,value):
     reader,change,_=ledger;candidate=read(reader)
     change(f'UPDATE jobs SET {column}=?',(value,))
-    assert not reader.unchanged(candidate,time.monotonic()+5,threading.Event())
+    assert not reader.unchanged(candidate,reader.clock()+5,threading.Event())
 
 
 @pytest.mark.parametrize('column,value', [('nonce','x'),('nonce','a'*100000),('seal_digest','b'*100000),
@@ -83,9 +106,9 @@ def test_pin_home_and_privacy_are_rechecked(ledger,monkeypatch):
 
 
 def test_late_result_and_cancellation_refuse(ledger,monkeypatch):
-    reader,_,_=ledger;now=[0.];reader.clock=lambda:now[0];home=reader._home
+    reader,_,_=ledger;clock=reader.clock;home=reader._home
     def late():
-        result=home();now[0]=6;return result
+        result=home();clock.advance(6);return result
     monkeypatch.setattr(reader,'_home',late)
     with pytest.raises(CandidateRefused,match='candidate_timeout'):reader.read(5,threading.Event())
     cancelled=threading.Event();cancelled.set()
@@ -125,10 +148,10 @@ def test_database_replacement_or_home_identity_change_refuses(ledger,monkeypatch
 
 
 def test_final_deadline_discards_an_already_read_candidate(ledger,monkeypatch):
-    reader,_,_=ledger;clock=[0.];reader.clock=lambda:clock[0];home=reader._home;calls=[]
+    reader,_,_=ledger;clock=reader.clock;home=reader._home;calls=[]
     def late():
         result=home();calls.append(1)
-        if len(calls)==2:clock[0]=6
+        if len(calls)==2:clock.advance(6)
         return result
     monkeypatch.setattr(reader,'_home',late)
     with pytest.raises(CandidateRefused,match='candidate_timeout'):reader.read(5,threading.Event())
@@ -148,7 +171,7 @@ def test_every_holding_state_remains_a_candidate(ledger,state):
 
 
 def test_over_budget_deadline_refuses_before_io(ledger,monkeypatch):
-    reader,_,_=ledger;reader.clock=lambda:0.
+    reader,_,_=ledger
     monkeypatch.setattr(reader,'_home',lambda:pytest.fail('over-budget request touched the home'))
     with pytest.raises(CandidateRefused,match='candidate_timeout'):
         reader.read(5.001,threading.Event())
@@ -162,7 +185,7 @@ def test_nul_suffix_never_hides_a_generation_change(ledger,column,value):
     reader,change,_=ledger;candidate=read(reader)
     change(f'UPDATE jobs SET {column}=?',(value+'\0changed',))
     with pytest.raises(CandidateRefused):
-        reader.unchanged(candidate,time.monotonic()+5,threading.Event())
+        reader.unchanged(candidate,reader.clock()+5,threading.Event())
 
 
 def test_nul_pin_and_invalid_utf8_refuse(ledger):
@@ -212,7 +235,7 @@ def test_progress_handler_interrupts_the_sql_vm(ledger,monkeypatch):
         return Tracked(db)
     monkeypatch.setattr(dal,'open_connection',opened)
     with pytest.raises(CandidateRefused,match='candidate_unavailable'):
-        reader.read(time.monotonic()+5,cancelled)
+        reader.read(reader.clock()+5,cancelled)
     assert errors==['interrupted'] and 1 in interrupts
 
 
@@ -235,4 +258,4 @@ def test_noncanonical_effects_cannot_hide_a_changed_generation(ledger,value):
     reader,change,_=ledger;candidate=read(reader)
     change('UPDATE jobs SET effects_json=?',(value,))
     with pytest.raises(CandidateRefused):
-        reader.unchanged(candidate,time.monotonic()+5,threading.Event())
+        reader.unchanged(candidate,reader.clock()+5,threading.Event())
