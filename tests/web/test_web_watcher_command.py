@@ -4,7 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
-import sys,threading,time
+import sys,threading
 import pytest
 from comic_automation.web.jobs.launch_spec import FileSeal,LaunchSpec,WatcherStartBinding
 from comic_automation.web.jobs.store import _json
@@ -26,7 +26,7 @@ def bound(ledger):
         [('source',source),('registry',registry),('interpreter',interpreter)])
     spec=LaunchSpec(interpreter,('-X','utf8','-m','scripts.cbz_watcher'),repo,{'SYSTEMROOT':'fixture'},
         files,'watcher-exit-v1',lambda code:'failed',watcher_start=WatcherStartBinding(root.identity,root.mutex_name))
-    candidate=candidates.read(time.monotonic()+5,threading.Event())
+    candidate=candidates.read(candidates.clock()+5,threading.Event())
     command=dict(job_id=candidate.job_id,nonce=candidate.nonce,state_identity=list(candidate.home_identity),
         seal=spec.seal_document(),tool_id='watcher',kind='service',readonly=False,dry_run=False,
         operator='fixture',effects=['service'])
@@ -40,7 +40,7 @@ def bound(ledger):
     return CandidateCommandReader(candidates,source),root,candidates,change,path,source,command,write
 
 
-def read(bound):return bound[0].read(bound[1],time.monotonic()+5,threading.Event())
+def read(bound):return bound[0].read(bound[1],bound[2].clock()+5,threading.Event())
 
 
 def test_real_candidate_command_source_and_root_bind(bound,monkeypatch):
@@ -100,8 +100,8 @@ def test_generation_change_and_final_root_deadline_refuse(bound,monkeypatch):
     original=candidates.unchanged
     monkeypatch.setattr(candidates,'unchanged',lambda *a:False)
     with pytest.raises(CandidateRefused,match='command_generation_changed'):read(bound)
-    monkeypatch.setattr(candidates,'unchanged',original);clock=[0.];candidates.clock=lambda:clock[0]
-    reader.root_recheck=lambda root:clock.__setitem__(0,6.)
+    monkeypatch.setattr(candidates,'unchanged',original);clock=candidates.clock
+    reader.root_recheck=lambda root:clock.advance(6)
     with pytest.raises(CandidateRefused,match='command_timeout'):
         reader.read(bound[1],5,threading.Event())
 
@@ -129,7 +129,7 @@ def test_matching_root_identity_with_foreign_mutex_refuses_before_recheck(bound)
     altered=replace(root,mutex_name='Global\\CBZWatcher-foreign')
     reader.root_recheck=lambda value:pytest.fail('foreign mutex reached the root recheck')
     with pytest.raises(CandidateRefused,match='command_root_changed'):
-        reader.read(altered,time.monotonic()+5,threading.Event())
+        reader.read(altered,reader.candidates.clock()+5,threading.Event())
 
 
 def test_command_privacy_denial_is_a_fixed_refusal(bound,monkeypatch):
@@ -190,4 +190,4 @@ def test_foreign_root_type_refuses_before_candidate_io(bound,monkeypatch):
     foreign=SimpleNamespace(**root.__dict__)
     monkeypatch.setattr(candidates,'read',lambda *a:pytest.fail('foreign root reached ledger I/O'))
     with pytest.raises(CandidateRefused,match='command_root_invalid'):
-        reader.read(foreign,time.monotonic()+5,threading.Event())
+        reader.read(foreign,reader.candidates.clock()+5,threading.Event())
