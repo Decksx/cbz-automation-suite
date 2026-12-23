@@ -1,5 +1,32 @@
 # Ownership candidate ledger reader — 2026-12-22 UTC
 
+## Review correction — 2026-12-23
+
+Claude #8715 requested coverage of every holding state and the two deadline
+guards. The SQL now binds the shared store.HOLDING tuple; each state must
+return a candidate, not None. A >5s deadline witness trips before home I/O.
+The progress witness cancels from an executing SQL function and observes the
+SQLite VM raising interrupted; removing the handler instead reaches only the
+post-query timeout. A short row query alone did not establish this behavior.
+
+Connector P2 discussion_r5023237612 also found a real runtime defect: SQLite
+TEXT substr hid embedded NUL suffixes, allowing a changed nonce to compare
+unchanged. Projections now bound BLOB bytes and decode UTF-8 strictly, refusing
+NUL/invalid encoding. Eight field-suffix cases plus the home pin refuse; this
+is not a test-only revision. The old TEXT-projection control fails nine cases.
+
+Candidate + DAL: 98 passed / 7.58s before master refresh. Six new controls
+caught: each dropped admitted/claimed/uncertain state (one failure each),
+>5s cap removed (one), progress handler removed (one), old text projection
+restored (nine). New native membership master #289 is merged as 3ec999e;
+this branch is rebased onto it for fresh exact-head peer/CI/connector gates.
+Final refreshed checks are reported on the PR. Earlier measurements below
+remain historical. No status wiring, native adoption, rollout or ownership
+authority is added. Progress is folded into the implementation handoff;
+standalone context draft #314 remains parked for batching per #8710.
+
+## Original implementation evidence
+
 CandidateReader supplies immutable ledger hints for the later exact-owner
 projection. It opens the pinned home's existing database read-only through
 DAL, validates the ledger home pin, and reads at most two holding watcher
