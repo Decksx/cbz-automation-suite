@@ -8,7 +8,6 @@ and final root recheck are still required before projecting console ownership.
 """
 from contextlib import closing
 from dataclasses import dataclass
-import json
 import math
 from pathlib import Path
 import re
@@ -140,8 +139,10 @@ class CandidateReader:
         for key in ('state','kind','job_id','nonce','effects_json','seal_digest','command_digest',
                     'runner_created_at','child_created_at','job_object_name'):
             row[key] = _text(row[key])
+        # The store writes canonical compact JSON. Lenient parsing would let
+        # padding fill the byte slice and hide a changed suffix beyond it.
         if (row['kind'] != 'service' or row['readonly'] != 0 or row['dry_run'] != 0
-                or json.loads(row['effects_json']) != ['service']):
+                or row['effects_json'] != '["service"]'):
             raise CandidateRefused('candidate_invalid')
         validate_job_id(row['job_id'])
         if (not re.fullmatch('[0-9a-f]{32}', row['nonce'])
