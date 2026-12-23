@@ -1,7 +1,9 @@
 """Candidate/command/root composition over private temporary fixtures only."""
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import hashlib
+import os
 from pathlib import Path
+from types import SimpleNamespace
 import sys,threading,time
 import pytest
 from comic_automation.web.jobs.launch_spec import FileSeal,LaunchSpec,WatcherStartBinding
@@ -112,3 +114,80 @@ def test_source_cap_missing_command_and_no_candidate(bound):
     with pytest.raises(CandidateRefused,match='command_unavailable'):read(bound)
     change("UPDATE jobs SET state='succeeded'")
     assert read(bound) is None
+
+
+def test_sealed_source_path_must_match_even_with_identical_bytes(bound):
+    reader,_,_,_,_,source,command,write=bound
+    decoy=source.with_name('decoy.py');decoy.write_bytes(source.read_bytes())
+    next(item for item in command['seal']['files'] if item['role']=='source')['path']=str(decoy)
+    write()
+    with pytest.raises(CandidateRefused,match='command_source_changed'):read(bound)
+
+
+def test_matching_root_identity_with_foreign_mutex_refuses_before_recheck(bound):
+    reader,root,*_=bound
+    altered=replace(root,mutex_name='Global\\CBZWatcher-foreign')
+    reader.root_recheck=lambda value:pytest.fail('foreign mutex reached the root recheck')
+    with pytest.raises(CandidateRefused,match='command_root_changed'):
+        reader.read(altered,time.monotonic()+5,threading.Event())
+
+
+def test_command_privacy_denial_is_a_fixed_refusal(bound,monkeypatch):
+    from comic_automation.web import state_dir
+    reader,_,_,_,path,*_=bound;attempts=[]
+    def denied(home,paths):
+        if path in paths:
+            attempts.append(path)
+            raise state_dir.StateDirRefused('fixture ACL denial')
+    monkeypatch.setattr(state_dir,'check_private',denied)
+    with pytest.raises(CandidateRefused,match='command_unavailable'):read(bound)
+    assert attempts==[path]
+
+
+@pytest.mark.parametrize('where,field',[
+    ('stream','st_dev'),('stream','st_ino'),('stream','st_size'),('stream','st_mtime_ns'),
+    ('path','st_dev'),('path','st_ino')])
+def test_command_modified_or_replaced_during_read_refuses(bound,monkeypatch,where,field):
+    _,_,_,_,path,*_=bound;target=path.stat();seen=[]
+    def changed(info):
+        values={key:getattr(info,key) for key in ('st_dev','st_ino','st_size','st_mtime_ns')}
+        values[field]+=1
+        return SimpleNamespace(**values)
+    if where=='stream':
+        original=os.fstat
+        def observed(fd):
+            info=original(fd)
+            if (info.st_dev,info.st_ino)==(target.st_dev,target.st_ino):
+                seen.append(1)
+                if len(seen)==2:return changed(info)
+            return info
+        monkeypatch.setattr(os,'fstat',observed)
+    else:
+        original=Path.stat
+        def observed(self,*args,**kwargs):
+            info=original(self,*args,**kwargs)
+            if self==path:
+                seen.append(1);return changed(info)
+            return info
+        monkeypatch.setattr(Path,'stat',observed)
+    with pytest.raises(CandidateRefused,match='command_changed'):read(bound)
+    assert len(seen)==(2 if where=='stream' else 1)
+
+
+@pytest.mark.parametrize('shape',['extra','missing-role'])
+def test_files_shape_refuses_even_with_a_usable_source(bound,shape):
+    *_,command,write=bound;files=command['seal']['files']
+    source=next(item for item in files if item['role']=='source')
+    if shape=='extra':files.append(dict(source))
+    else:
+        files[:]=[dict(source),dict(source),next(item for item in files if item['role']=='registry')]
+    write()
+    with pytest.raises(CandidateRefused,match='command_seal_invalid'):read(bound)
+
+
+def test_foreign_root_type_refuses_before_candidate_io(bound,monkeypatch):
+    reader,root,candidates,*_=bound
+    foreign=SimpleNamespace(**root.__dict__)
+    monkeypatch.setattr(candidates,'read',lambda *a:pytest.fail('foreign root reached ledger I/O'))
+    with pytest.raises(CandidateRefused,match='command_root_invalid'):
+        reader.read(foreign,time.monotonic()+5,threading.Event())
