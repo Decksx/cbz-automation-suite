@@ -19,6 +19,7 @@ from .jobs.store import JobRefused
 from .config import WATCHER_SOURCE
 from .watcher_collect import collect_scan
 from .watcher_mutex import WatchRoot, WatchRootRefused, probe_mutex, read_watch_root, recheck_watch_root
+from .watcher_candidate import CandidateRefused
 
 BUDGET_SECONDS = 5.0
 CACHE_SECONDS = 5.0
@@ -103,18 +104,26 @@ def unknown(reason='observation_unavailable') -> dict:
 
 
 def observe(deadline, cancelled, *, source=None, root_reader=read_watch_root,
-            mutex_probe=probe_mutex, scanner=collect_scan, recheck=recheck_watch_root) -> dict:
+            mutex_probe=probe_mutex, scanner=collect_scan, recheck=recheck_watch_root,
+            ownership=None) -> dict:
     """Compose fresh evidence inside the bounded worker, rechecking root last.
 
-    No trusted console-ownership snapshot exists in M6a: a process match is
-    external, never adopted by PID. Missing/incomplete evidence wins over every
-    stopped projection. Native primitives close their own handles finally.
+    Only the trusted ownership reader can attribute a process to this console.
+    Missing/incomplete evidence wins over a stopped projection. Native query
+    handles close inside the reader; no control capability enters the DTO.
     """
     result = unknown()
     try:
         root = root_reader(source)
         mutex = mutex_probe(root)
         scan = scanner(deadline, cancelled)
+        owned, refusal = None, None
+        if ownership is not None and mutex.status != 'unknown' and scan.kind != 'unknown':
+            try:
+                owned = ownership.read(root, scan, deadline, cancelled)
+            except CandidateRefused as exc:
+                # Diagnostics from private files/native calls stay internal.
+                refusal = str(exc)
         recheck(root)
         result.update(identity_key=root.mutex_name, observed_via=['watch_root', 'mutex', 'cim'],
                       scan_ok=scan.kind != 'unknown')
@@ -126,6 +135,14 @@ def observe(deadline, cancelled, *, source=None, root_reader=read_watch_root,
             result.update(state='unverified', reason=scan.reason or 'mutex_unattributed')
         elif mutex.status == 'absent' and scan.kind == 'clear':
             result.update(state='stopped', owner='none', reason=None)
+        if owned is not None:
+            result.update(state='running', owner='console', pid=owned.bound.candidate.child.pid,
+                          job_id=owned.bound.candidate.job_id, reason=None)
+        elif refusal is not None:
+            # A definite different PID remains external. An incomplete or
+            # stale candidate cannot attribute this process or prove absence.
+            if not (refusal == 'ownership_scan_mismatch' and scan.kind == 'definite'):
+                result.update(state='unverified', owner='unverified', reason='console_owner_unverified')
     except WatchRootRefused as exc:
         result['reason'] = str(exc)
     except Exception:
@@ -145,13 +162,20 @@ class WatcherObserver:
     request-selected paths, callbacks or freshness flags through its public
     display/fresh/root methods. _prepare_registry is a private trusted-code
     seam for bounded file/root composition, never a request callback decoder.
+    ownership is a trusted reader from build_observer; it runs in this same
+    worker and changes display attribution without issuing admission rights.
     """
 
     def __init__(self, *, source=None, operation=observe, clock=time.monotonic,
                  utcnow=lambda: datetime.now(timezone.utc).isoformat(), budget=BUDGET_SECONDS,
-                 root_reader=read_watch_root, root_recheck=recheck_watch_root):
+                 root_reader=read_watch_root, root_recheck=recheck_watch_root, ownership=None):
         self.source, self.operation, self.clock, self.utcnow = source, operation, clock, utcnow
         self.root_reader, self.root_recheck = root_reader, root_recheck
+        if ownership is not None:
+            from .watcher_ownership import OwnershipReader
+            if type(ownership) is not OwnershipReader:
+                raise TypeError('Trusted ownership reader required')
+        self.ownership = ownership
         if not 0 < budget <= BUDGET_SECONDS:
             raise ValueError('Invalid observation budget')
         self.budget = budget
@@ -335,7 +359,10 @@ class WatcherObserver:
     def _run(self, deadline, completed, holder):
         try:
             try:
-                result = self.operation(deadline, self._cancel, source=self.source)
+                options = {'source': self.source}
+                if self.ownership is not None:
+                    options['ownership'] = self.ownership
+                result = self.operation(deadline, self._cancel, **options)
             except Exception:
                 result = unknown('observation_failed')
             with self._lock:
@@ -363,3 +390,18 @@ class WatcherObserver:
         self.close(0)
         if self._thread is not None and self._thread.ident is not None:
             self._thread.join()
+
+
+def build_observer(home, identity, *, source=WATCHER_SOURCE):
+    """Bind status ownership to the server's pinned home without doing I/O.
+
+    Candidate, command, claim and native reads occur only in the observer's
+    retained worker. Runner-side fresh-absence observers remain separate.
+    """
+    from .watcher_candidate import CandidateReader
+    from .watcher_command import CandidateCommandReader
+    from .watcher_claim import RunnerClaimReader
+    from .watcher_ownership import OwnershipReader
+    candidates = CandidateReader(home, identity)
+    ownership = OwnershipReader(CandidateCommandReader(candidates, source), RunnerClaimReader(candidates))
+    return WatcherObserver(source=source, ownership=ownership)
