@@ -37,6 +37,15 @@ def test_scan_conflicts_never_attribute_the_console(owned, kind, pid, state, own
     assert (dto['state'], dto['owner'], dto['job_id']) == (state, owner, None)
 
 
+@pytest.mark.parametrize('kind,mutex', [('clear', 'absent'), ('suspicious', 'present')])
+def test_holding_candidate_with_nondefinite_scan_stays_unverified(owned, kind, mutex):
+    # Keep the real holding row. Clear process/mutex evidence cannot erase it.
+    dto = observe(owned, scan=ScanEvidence(kind), mutex=mutex)
+    assert (dto['state'], dto['owner'], dto['pid'], dto['job_id']) == (
+        'unverified', 'unverified', None, None)
+    assert dto['reason'] == 'console_owner_unverified'
+
+
 @pytest.mark.parametrize('scan,mutex,state,owner', [
     (ScanEvidence('clear'), 'absent', 'stopped', 'none'),
     (ScanEvidence('definite', 12), 'present', 'running', 'external')])
