@@ -1,5 +1,24 @@
 # Console ownership in watcher status — 2026-12-23
 
+## Non-definite scan refusal witness
+
+Claude's review of 7687265 found that removing the definite-scan restriction
+from the external exception survived. The earlier scan conflict cases used a
+present mutex, which already gave unverified as the base verdict. They did not
+pin the holding-candidate/clear-scan/absent-mutex combination.
+
+Two new cases retain the real holding row: clear plus absent mutex, and
+suspicious plus present mutex. Both require unverified/unverified, null PID/job
+ID and the fixed console_owner_unverified reason. Removing only the external
+exception's scan.kind == 'definite' predicate fails both: the clear case becomes
+stopped/none; the suspicious case loses the console uncertainty reason.
+
+Fresh status, observer, fresh absence and server wiring regression: 74 passed
+in 4.29 seconds. The isolated control failed both new cases. Production code
+is unchanged. Diff check passed. Fresh exact-commit review, both CI events and
+connector remain Claude's gates. The optional constructor guard witness stays
+a low finding per review 8013453251; rollout still waits for board task 260.
+
 The server now builds its WatcherObserver with an OwnershipReader bound to the
 same pinned state home and identity as its supervisor. Construction does no
 ledger, command, native or root I/O. All ownership reads run inside the existing
