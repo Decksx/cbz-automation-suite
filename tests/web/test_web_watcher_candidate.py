@@ -6,7 +6,7 @@ import time
 import pytest
 from comic_automation.database import dal
 from comic_automation.web import state_dir
-from comic_automation.web.jobs.store import _SCHEMA, HOLDING, JobStore
+from comic_automation.web.jobs.store import _SCHEMA, HOLDING, JobStore, _json
 from comic_automation.web.watcher_candidate import CandidateReader, CandidateRefused
 
 JOB='01MAFJ8NP2540YWYZA123R5ETD'
@@ -214,3 +214,25 @@ def test_progress_handler_interrupts_the_sql_vm(ledger,monkeypatch):
     with pytest.raises(CandidateRefused,match='candidate_unavailable'):
         reader.read(time.monotonic()+5,cancelled)
     assert errors==['interrupted'] and 1 in interrupts
+
+
+def test_effects_match_the_stores_canonical_serialization(ledger):
+    reader,change,_=ledger
+    # JobStore.admit writes _json(list(request.effects)), not arbitrary JSON.
+    encoded=_json(['service'])
+    assert encoded=='["service"]'
+    change('UPDATE jobs SET effects_json=?',(encoded,))
+    assert read(reader).job_id==JOB
+
+
+@pytest.mark.parametrize('value',[
+    pytest.param('["service"]'.ljust(32)+'\0changed',id='nul-after-slice'),
+    pytest.param('["service"]'.ljust(32)+'malformed',id='junk-after-slice'),
+    pytest.param('["service"]'.ljust(32)+'["other"]',id='json-after-slice'),
+    pytest.param('["service"]'+' '*1000,id='oversized-whitespace'),
+    pytest.param(' ["service"]',id='noncanonical-leading-space')])
+def test_noncanonical_effects_cannot_hide_a_changed_generation(ledger,value):
+    reader,change,_=ledger;candidate=read(reader)
+    change('UPDATE jobs SET effects_json=?',(value,))
+    with pytest.raises(CandidateRefused):
+        reader.unchanged(candidate,time.monotonic()+5,threading.Event())
