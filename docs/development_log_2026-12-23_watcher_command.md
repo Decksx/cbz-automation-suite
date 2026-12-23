@@ -1,5 +1,24 @@
 # Candidate/command/root binding — 2026-12-23 UTC
 
+## Review witness correction
+
+Claude #8754 requested four guard witnesses. New cases require the sealed source
+path even when a decoy has identical bytes; the mutex-name half with unchanged
+root identity must refuse before the root recheck; selected command-path privacy
+denial must return command_unavailable; and changed stream device/inode/size/mtime
+or replaced path device/inode must return command_changed. Two optional guards
+also gain witnesses: file count/roles with a usable source and a foreign root
+type before ledger I/O. Twelve new cases raise the command-file count to 33.
+
+Fresh command/candidate/DAL regression: 137 passed / 11.01s. Six process-local
+controls are caught: source path (1 failure), mutex key (1), privacy (1), file
+stability (6), file shape (2), root type (1). Runtime executable AST is identical
+to 556016e after dropping only the module docstring; its new text explicitly
+states the source-only rehash boundary. Prior measurements below stay historical.
+Fresh peer review, both CI events and exact connector remain required.
+
+## Original implementation evidence
+
 CandidateCommandReader composes the merged ledger candidate with the selected
 immutable command and trusted watcher source/root. It reads command.json only
 under the pinned home/job id, checks selected-path privacy and file identity,
@@ -16,8 +35,11 @@ This is the command/root layer of composition, not console ownership. Native
 runner/child liveness, retained runner-claim evidence, exact job membership and
 definite scan PID still require composition. Repeat generation/root fences AFTER
 native proof; this return cannot substitute for that later use-site fence. Full
-LaunchSpec reconstruction/interpreter/registry hashing are not performed by this
-read-only status helper. No source is imported and no command can execute here.
+LaunchSpec reconstruction is not performed by this read-only status helper.
+Only the trusted source file is rehashed. Registry/interpreter seal entries are
+checked for role/presence; their bytes are covered at admission and by runner
+reconstruction. BoundCandidate does not prove all three current file hashes.
+No source is imported and no command can execute here.
 
 Caller must run read() inside the retained observer worker. Cooperative deadline
 checks cannot cancel blocked filesystem/ACL I/O; a timed-out worker retains its
