@@ -1,5 +1,34 @@
 # Candidate/command/root binding — 2026-12-23 UTC
 
+## Controlled fixture clock after CI failure
+
+Claude's review of fe61834 reported five failures and three setup errors in
+the command tests on push run 51450935380. All eight reported candidate_timeout;
+the pull_request run passed. The shared ledger fixture and command helpers used
+real monotonic deadlines, so loaded CI could exhaust the five-second budget
+before the tests reached the guard they intended to check.
+
+The shared ledger fixture now injects a frozen FixtureClock. Ordinary candidate
+and command reads, including setup and generation rereads, derive their deadlines
+from that same clock. Only timeout tests advance it. The existing SQLite VM
+interruption test still cancels from inside the executing SQL function and
+requires an interrupted error. Production code and its five-second limit are
+unchanged.
+
+Candidate, command and DAL tests: 138 passed in 11.69 seconds, one more than the
+previous 137 because of a regression check for the fixture's clock contract.
+Four process-local controls were caught: removing fixture clock injection fails
+that new case; restoring wall time in either read helper fails its positive
+case; disabling explicit clock advancement fails the three existing timeout
+cases. The first injection control selected only timeout tests and passed
+because early refusal satisfied them; the new positive clock-contract case
+closes that gap. No repository files were rewritten by these controls.
+
+The initial local test command named a nonexistent DAL path and collected no
+tests. The result above uses tests/test_database_dal.py. Diff check is clean.
+Fresh exact-head review, both CI events and a clean connector are required;
+the failed push run remains recorded and was not retried.
+
 ## Review witness correction
 
 Claude #8754 requested four guard witnesses. New cases require the sealed source
