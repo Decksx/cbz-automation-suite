@@ -33,6 +33,10 @@ def test_the_real_server_wires_the_production_verifier_watcher_and_outcome_mappe
         assert verifier.__func__ is RegistryBindings.verify
         assert binding.registry is app.tools and binding.observer is app.watcher
         assert app.jobs.store.watcher_start_observer is app.watcher
+        ownership = app.watcher.ownership
+        assert ownership.commands.candidates is ownership.claims.candidates
+        assert ownership.commands.candidates.home == state.path
+        assert ownership.commands.candidates.identity == state.identity
         assert app.jobs.store.watcher_observation is watcher_unknown
         assert app.jobs.outcome_mapper is exit_code_outcome
     finally:
