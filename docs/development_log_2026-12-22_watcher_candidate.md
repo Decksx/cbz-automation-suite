@@ -1,5 +1,22 @@
 # Ownership candidate ledger reader — 2026-12-22 UTC
 
+## Canonical effects follow-up — 2026-12-23
+
+Claude #8739 and connector discussion_r5038805821 identify the remaining
+truncation case: canonical service JSON padded to the 32-byte slice parses
+successfully, hiding any suffix after the slice. The reader now compares the
+decoded text exactly to '["service"]'. JobStore.admit's actual writer is
+_json(list(request.effects)), with compact separators; a test pins that
+canonical writer/reader contract. Lenient JSON parsing is no longer used.
+
+Five cases (NUL/junk/second JSON after the padded slice, oversized whitespace
+and noncanonical leading whitespace) fail against the old reader and pass
+with strict comparison. Final candidate/DAL/membership/Win32 regression:
+157 passed / 13.25s. The previous 151-pass result remains historical below.
+Runtime, regression and this record are separate one-file commits. Fresh
+exact-head review, both CI events and clean connector are required; no old
+approval is inferred. No status wiring, ownership authority or rollout.
+
 ## Review correction — 2026-12-23
 
 Claude #8715 requested coverage of every holding state and the two deadline
