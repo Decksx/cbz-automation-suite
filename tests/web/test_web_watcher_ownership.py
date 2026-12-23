@@ -47,6 +47,10 @@ def test_real_command_claim_root_bind_to_exact_native_and_scan(owned):
 
 @pytest.mark.parametrize('scan', [ScanEvidence('clear'), ScanEvidence('unknown'),
     ScanEvidence('suspicious'), ScanEvidence('definite', 999), ScanEvidence('definite', True),
+    # Match the fixture child PID so only the definite-kind requirement refuses.
+    pytest.param(ScanEvidence('suspicious', 12), id='suspicious-matching-child'),
+    pytest.param(ScanEvidence('unknown', 12), id='unknown-matching-child'),
+    pytest.param(ScanEvidence('clear', 12), id='clear-matching-child'),
     SimpleNamespace(kind='definite', pid=12)])
 def test_scan_must_definitely_match_exact_child_before_native(owned, scan):
     with pytest.raises(CandidateRefused, match='ownership_scan_mismatch'):
