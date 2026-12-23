@@ -3,6 +3,9 @@
 The caller must run this composition in the retained observation worker. Native
 identity/job membership, runner-claim evidence and scan attribution remain
 separate prerequisites before any console-owner status may be published.
+Only the trusted source file is rehashed here. Registry/interpreter entries
+are checked for role/presence; their bytes are covered at admission and runner
+reconstruction. BoundCandidate is not verification of all three input files.
 """
 from dataclasses import dataclass
 import hashlib
