@@ -17,7 +17,7 @@ import time
 
 from ..database import dal
 from . import state_dir
-from .jobs.store import ProcessIdentity, JobRefused, validate_job_id
+from .jobs.store import HOLDING, ProcessIdentity, JobRefused, validate_job_id
 from .jobs.win32 import job_name
 
 
@@ -48,6 +48,19 @@ def _identity(path):
     if not all(value):
         raise CandidateRefused('candidate_home_changed')
     return value
+
+
+def _text(value):
+    # SQLite TEXT substr stops at NUL. Bound BLOB bytes instead and decode
+    # strictly, so malformed suffixes cannot disappear from a generation.
+    if value is None:
+        return None
+    if type(value) is not bytes:
+        raise CandidateRefused('candidate_invalid')
+    result = value.decode('utf-8', errors='strict')
+    if '\0' in result:
+        raise CandidateRefused('candidate_invalid')
+    return result
 
 
 class CandidateReader:
@@ -92,20 +105,22 @@ class CandidateReader:
             with closing(dal.open_connection(self.home/'console.sqlite3', readonly=True, policy=policy)) as db:
                 db.set_progress_handler(lambda: int(cancelled.is_set() or self.clock() >= deadline), 100)
                 db.execute('BEGIN')
-                pin = db.execute("SELECT substr(value,1,100) FROM console_meta WHERE key='state_dir_identity'").fetchone()
-                if pin is None or pin[0] != f'{self.identity[0]}:{self.identity[1]}':
+                pin = db.execute("SELECT substr(CAST(value AS BLOB),1,100) FROM console_meta WHERE key='state_dir_identity'").fetchone()
+                if pin is None or _text(pin[0]) != f'{self.identity[0]}:{self.identity[1]}':
                     raise CandidateRefused('candidate_home_changed')
                 # Bound returned rows AND text, even if a damaged ledger holds
                 # overlong fields. Never fetch seal/progress/command JSON here.
-                rows = db.execute("""SELECT admission_seq,state_version,state,kind,readonly,dry_run,
-                    substr(job_id,1,27) AS job_id,substr(nonce,1,33) AS nonce,
-                    substr(effects_json,1,32) AS effects_json,
-                    substr(seal_digest,1,65) AS seal_digest,substr(command_digest,1,65) AS command_digest,
-                    runner_pid,substr(runner_created_at,1,21) AS runner_created_at,runner_session_id,
-                    child_pid,substr(child_created_at,1,21) AS child_created_at,
-                    substr(job_object_name,1,100) AS job_object_name FROM jobs
-                    WHERE tool_id='watcher' AND state IN ('admitted','claimed','running','uncertain')
-                    ORDER BY admission_seq LIMIT 2""").fetchall()
+                states = ','.join('?' for _ in HOLDING)
+                rows = db.execute(f"""SELECT admission_seq,state_version,
+                    substr(CAST(state AS BLOB),1,32) AS state,substr(CAST(kind AS BLOB),1,16) AS kind,readonly,dry_run,
+                    substr(CAST(job_id AS BLOB),1,27) AS job_id,substr(CAST(nonce AS BLOB),1,33) AS nonce,
+                    substr(CAST(effects_json AS BLOB),1,32) AS effects_json,
+                    substr(CAST(seal_digest AS BLOB),1,65) AS seal_digest,substr(CAST(command_digest AS BLOB),1,65) AS command_digest,
+                    runner_pid,substr(CAST(runner_created_at AS BLOB),1,21) AS runner_created_at,runner_session_id,
+                    child_pid,substr(CAST(child_created_at AS BLOB),1,21) AS child_created_at,
+                    substr(CAST(job_object_name AS BLOB),1,100) AS job_object_name FROM jobs
+                    WHERE tool_id='watcher' AND state IN ({states})
+                    ORDER BY admission_seq LIMIT 2""", HOLDING).fetchall()
                 live()
                 if len(rows) > 1:
                     raise CandidateRefused('candidate_ambiguous')
@@ -121,6 +136,10 @@ class CandidateReader:
             raise CandidateRefused('candidate_unavailable') from None
 
     def _candidate(self, row, database_identity):
+        row = dict(row)
+        for key in ('state','kind','job_id','nonce','effects_json','seal_digest','command_digest',
+                    'runner_created_at','child_created_at','job_object_name'):
+            row[key] = _text(row[key])
         if (row['kind'] != 'service' or row['readonly'] != 0 or row['dry_run'] != 0
                 or json.loads(row['effects_json']) != ['service']):
             raise CandidateRefused('candidate_invalid')
