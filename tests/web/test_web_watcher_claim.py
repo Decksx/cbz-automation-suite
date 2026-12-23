@@ -139,3 +139,14 @@ def test_invalid_candidate_or_over_budget_deadline_refuses_before_lock_io(claim,
         reader.read({}, 5, threading.Event())
     with pytest.raises(CandidateRefused, match='candidate_timeout'):
         reader.read(candidate, 5.001, threading.Event())
+
+
+def test_final_deadline_after_generation_reread_discards_result(claim, monkeypatch):
+    reader = claim[0]; original = reader.candidates.unchanged; calls = []
+    monkeypatch.setattr(m, '_locked_byte', lambda stream: True)
+    def late(*args):
+        result = original(*args); calls.append(1)
+        if len(calls) == 2: reader.candidates.clock.advance(6)
+        return result
+    monkeypatch.setattr(reader.candidates, 'unchanged', late)
+    with pytest.raises(CandidateRefused, match='claim_timeout'): read(claim)
