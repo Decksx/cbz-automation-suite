@@ -88,7 +88,7 @@ class Runner:
               limits=Limits(), clock=time.monotonic):
         """Claim once, prepare logs and revalidate before one native birth.
 
-        A v2 watcher also requires its own trusted watcher_start_observer. This
+        A v2/v3 watcher also requires its own trusted watcher_start_observer. This
         runner owns its cleanup until actual exit; never pass a shared server
         observer. Missing fresh authority refuses, with no zero-argument fallback.
         The trusted registry must use this same observer for reconstruction;
@@ -115,15 +115,29 @@ class Runner:
             # This is separate from the server's admission observation. The
             # runner owns this observer/cleanup for its one claim; command JSON
             # cannot select it. Missing adapters refuse even if admission passed.
+            arguments = owner.spec.arguments
+            prepared = None
             if owner.spec.watcher_start is not None:
                 from . import watcher_gate
                 owner.watcher_start_observer = watcher_gate.require_observer(watcher_start_observer)
+                if owner.spec.watcher_stop is not None:
+                    from ..watcher_stop_launch import prepare_stop_launch
+                    # Finish expensive derivation before the final native/root
+                    # observation. Fence its job-directory identity at birth.
+                    prepared = owner.watcher_start_observer._prepare_registry(
+                        lambda deadline, cancelled: prepare_stop_launch(owner.spec, command,
+                            home=store.path, identity=store.identity,
+                            job_id=claim.job_id, nonce=claim.nonce))
+                    arguments = prepared.arguments
                 proof = watcher_gate.fresh_proof(owner.watcher_start_observer, owner.spec.watcher_start)
-                store.check_before_create(claim, owner.version)
+                if prepared is None:
+                    store.check_before_create(claim, owner.version)
+                else:
+                    store.check_before_create(claim, owner.version, job_identity=prepared.job_identity)
                 watcher_gate.consume(proof, owner.spec.watcher_start)
             attempted = True
             spec = owner.spec
-            owner.process = win32.launch(job_id, spec.executable, spec.arguments,
+            owner.process = win32.launch(job_id, spec.executable, arguments,
                 cwd=spec.cwd, environment=dict(spec.environment))
             owner.pump = LogPump(owner.process.stdout, disk, sticky_failure=True)
             owner.pump.start()
