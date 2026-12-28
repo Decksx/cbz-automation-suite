@@ -1,5 +1,25 @@
 # Watcher Start catalogue activation — 2026-12-28
 
+## Catalogue regression correction
+
+Claude's review of 215fb64 found a missed assertion outside the edited test
+files. Push 52340592197 and pull_request 52340631958 both failed deterministically
+in test_m4c_tool_routes::test_list_and_detail, which still expected the watcher
+to be preview-only. It now expects launchable=True and previewable=True.
+
+Because maintenance and watcher are the only shipped schemas, that corrected
+assertion alone cannot catch a blanket launchable=True catalogue. A new case
+inserts a validated but unwired schema into the temporary registry, then requires
+the real list and detail to agree on launchable=False and previewable=False.
+The every-tool-launchable in-memory mutant fails that new case; the updated
+list/detail test passes under the mutant. No production code changed.
+
+Fresh m4c tool routes, watcher preview routes and Start routes: 158 passed in
+14.11 seconds. The isolated mutant gives 1 failed and 1 passed. Diff check is
+clean. The unrelated push start-gates timing failure remains recorded on #290;
+no unchanged-head retry is requested here. Fresh exact-commit review, both CI
+events, connector and pinned merge remain Claude's gates.
+
 The catalogue now marks the watcher launchable through DEDICATED_START_TOOLS.
 The generic LaunchRegistry SUPPORTED_TOOLS remains maintenance-only. Both list
 and detail expose the same summary, while watcher preview and Start continue
