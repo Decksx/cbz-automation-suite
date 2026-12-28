@@ -1,11 +1,11 @@
 """The watcher's settings form in installed Edge, against fixture routes (M6b contract §HTTP and form).
 
-The watcher isn't launchable yet (SUPPORTED_TOOLS; the real list marks it
-previewable only), so the tool list and the preview answer are routed: the
-list offers the watcher, launchable unless a test says otherwise, and each preview body
+Most cases route the tool list and preview answer to isolate form behavior.
+The real catalogue/preview/Start cases below use a temporary registry and ledger.
+The fixture list offers the watcher unless a test says otherwise, and each preview body
 is recorded and answered with a fixture. The schema and defaults come from the
 real server, so the form is built from the reviewed watcher.json. No request
-here can admit a job; there is no Start control yet.
+in the routed cases can admit a job; the real-route cases record runner spawn.
 
 The status card's automatic GET /api/watcher is also routed, before the first
 navigation. Unrouted, the real server's default observer would read the real
@@ -59,8 +59,8 @@ def pages(browser):
     def open_tool(session, tool_id, label, detail=None, *, launchable=True):
         """Open the console offering only *tool_id*. *detail* replaces the
         server's GET /api/tools/<id> answer; None keeps the real one. The
-        listing marks the tool previewable; *launchable* False lists it the
-        way the real server lists the watcher before its Start lands."""
+        listing marks the tool previewable; *launchable* False exercises the
+        page's preview-only fallback independently of catalogue policy."""
         page = browser.new_context(viewport={"width": 1280, "height": 1000}).new_page()
         page.on("response", lambda response: seen.append(response)
                 if response.url.endswith("/api/watcher") else None)
@@ -307,8 +307,8 @@ def test_a_start_refusal_spends_the_preview_and_is_never_resubmitted(watcher_pag
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_preview_only_watcher_previews_but_never_offers_or_sends_a_run(console, pages, dry_run):
-    """Before Start lands the server lists the watcher previewable but not
-    launchable (comic #275). The page must show the full preview, including
+    """A catalogue may mark a tool previewable but not launchable. The page
+    must show the full preview, including
     the folder and the stop limitation, but offer nothing to confirm, keep Run
     disabled, and send no run request even for a click dispatched past the
     disabled button. The watcher's preview always writes; the dry-run case is
@@ -344,67 +344,106 @@ def test_a_preview_only_watcher_previews_but_never_offers_or_sends_a_run(console
 
 
 @pytest.fixture
-def real_preview_console(tmp_path, registry_fixture):
-    """An in-process console whose tool list, detail and watcher preview are
-    the real routes over the temporary-root registry and observer (fake
-    watcher source, temporary roots, no real machine paths). Only the status
-    card and the jobs card are routed by the test; nothing here can admit."""
+def real_start_console(tmp_path, monkeypatch, registry_fixture):
+    """Real routes, registry, fresh observer, supervisor and private ledger.
+
+    Only native scan/mutex evidence and runner spawn are replaced. No watcher
+    or detached process is launched; the helper reads only the fixture repo.
+    """
     import threading
-    from types import SimpleNamespace
+    from functools import partial
     from comic_automation.web.server import _Handler, _Server
-    from web_support import make_app
+    from comic_automation.web import state_dir as sd, watcher_observer as w
+    from comic_automation.web.jobs import supervisor as s
+    from comic_automation.web.registry_bindings import RegistryBindings
+    from comic_automation.web.watcher_mutex import MutexEvidence
+    from comic_automation.web.watcher_process import ScanEvidence
+    from web_support import make_app, private_dir
     reg, obs, source, *_ = registry_fixture
-    (tmp_path / "app").mkdir()
-    app = make_app(tmp_path / "app")
-    admitted = []
-    app.tools, app.watcher = reg, obs
-    app.jobs = SimpleNamespace(admit=lambda *a, **k: admitted.append(a) or pytest.fail("run admitted"))
-    server = _Server(("127.0.0.1", 0), _Handler)
-    server.set_app(app)
+    monkeypatch.setattr(sd, 'watcher_watch_folder', lambda: None)
+    state = sd.open_state_dir(private_dir(tmp_path / 'state'), environ={})
+    evidence, scans, births = ['clear'], [], []
+    def scan(*args):
+        scans.append(evidence[0])
+        return ScanEvidence(evidence[0], 123 if evidence[0] == 'definite' else None)
+    obs.operation = partial(w.observe, scanner=scan, mutex_probe=lambda root: MutexEvidence('absent'))
+    binding = RegistryBindings(reg, obs)
+    jobs = s.Supervisor(state, verifier=binding.verify, watcher_start_observer=obs)
+    monkeypatch.setattr(s, 'parent_job_membership', lambda: False)
+    monkeypatch.setattr(jobs, '_spawn', lambda row: births.append(row))
+    jobs.start()
+    (tmp_path / 'app').mkdir()
+    app = make_app(tmp_path / 'app')
+    app.tools, app.watcher, app.jobs = reg, obs, jobs
+    server = _Server(('127.0.0.1', 0), _Handler); server.set_app(app)
     app.port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, name="test-console", daemon=True)
+    thread = threading.Thread(target=server.serve_forever, name='test-console', daemon=True)
     thread.start()
     try:
-        yield {"port": app.port, "launcher_secret": app.secrets.launcher_secret}, source, admitted
+        yield dict(session={'port': app.port, 'launcher_secret': app.secrets.launcher_secret},
+                   source=source, evidence=evidence, scans=scans, births=births, jobs=jobs, observer=obs)
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(10)
+        server.shutdown(); server.server_close(); thread.join(10)
+        if not jobs.close(): jobs.wait_closed()
+        state.close()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows native helper and temporary-root fixture")
-def test_the_real_list_and_preview_offer_the_watcher_for_preview_only(browser, real_preview_console):
-    """The agreed end-to-end case (hive #8594, #278 review): no routed tool list,
-    detail or preview. The real list offers the watcher, the page builds its
-    form from the real detail, Preview goes through the real bounded backend
-    over the temporary source, and the page shows that folder while keeping
-    Run disabled and sending nothing, even for a dispatched click."""
-    session, source, admitted = real_preview_console
-    page = browser.new_context(viewport={"width": 1280, "height": 1000}).new_page()
-    status_replies, requests = [], []
-    page.on("response", lambda r: status_replies.append(r) if r.url.endswith("/api/watcher") else None)
-    page.on("request", lambda r: requests.append((r.method, r.url)))
-    page.route("**/api/watcher", lambda route: _json(route, STATUS))
-    page.route("**/api/jobs*", lambda route: _json(route, {"jobs": [], "next": None}))
-    page.goto(_login_url(session))
-    # The temporary registry holds only watcher.json, so the real list offers
-    # just the watcher and the page loads it without a picker.
-    expect(page.locator("#tool-title")).to_have_text("CBZ Watcher", timeout=SERVER_WORK_MS)
-    assert page.eval_on_selector_all("#tool-pick option", "(os) => os.map((o) => o.value)") == ["watcher"]
-    page.click("#tool-preview")
-    expect(page.locator("#tool-preview-panel")).to_be_visible(timeout=SERVER_WORK_MS)
-    expect(page.locator("#tool-watch-folder")).to_have_text(str(source.parents[2] / "intake"))
-    expect(page.locator("#tool-mode")).to_have_text("NORMAL RUN: CHANGES FILES")
-    expect(page.locator("#tools-status")).to_have_text(
-        "Preview ready. Starting this tool from the console isn't available yet.")
-    expect(page.locator("#tool-confirm-row")).to_be_hidden()
-    expect(page.locator("#tool-run")).to_be_disabled()
-    page.dispatch_event("#tool-run", "click")
-    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
-    assert [u for m, u in requests if "/runs" in u or u.endswith("/api/watcher/start")] == []
-    assert admitted == []
-    assert any(m == "POST" and u.endswith("/api/tools/watcher/preview") for m, u in requests)
-    assert status_replies and all(r.headers.get(MARK) == "1" for r in status_replies)
+@pytest.mark.skipif(os.name != 'nt', reason='Windows native helper and private-ledger fixture')
+@pytest.mark.parametrize('mode', ['clear', 'definite', 'unknown'])
+def test_real_catalogue_preview_and_start_use_confirmation_and_fresh_admission(browser, real_start_console, mode):
+    """No routed catalogue, detail, preview or Start. Only card reads are routed.
+
+    A cached clear status cannot authorize Start after native evidence changes.
+    The real supervisor commits exactly one temporary job only in the clear case.
+    """
+    from comic_automation.database import dal
+    fixture = real_start_console
+    assert fixture['observer'].get()['state'] == 'stopped'
+    assert fixture['scans'] == ['clear']
+    page = browser.new_context(viewport={'width': 1280, 'height': 1000}).new_page()
+    status_replies, runs = [], []
+    page.on('response', lambda r: status_replies.append(r) if r.url.endswith('/api/watcher') else None)
+    page.on('request', lambda r: runs.append(r.post_data_json) if r.url.endswith('/api/tools/watcher/runs') else None)
+    page.route('**/api/watcher', lambda route: _json(route, STATUS))
+    page.route('**/api/jobs*', lambda route: _json(route, {'jobs': [], 'next': None}))
+    page.goto(_login_url(fixture['session']))
+    expect(page.locator('#tool-title')).to_have_text('CBZ Watcher', timeout=SERVER_WORK_MS)
+    assert page.eval_on_selector_all('#tool-pick option', '(os) => os.map((o) => o.value)') == ['watcher']
+    with page.expect_response(lambda r: r.url.endswith('/api/tools/watcher/preview')) as preview_reply:
+        page.click('#tool-preview')
+    preview = preview_reply.value.json()
+    assert preview_reply.value.status == 200
+    expect(page.locator('#tool-preview-panel')).to_be_visible(timeout=SERVER_WORK_MS)
+    expect(page.locator('#tool-watch-folder')).to_have_text(str(fixture['source'].parents[2] / 'intake'))
+    expect(page.locator('#tool-stop')).to_contain_text('Stop CBZ Console')
+    expect(page.locator('#tool-confirm-row')).to_be_visible()
+    expect(page.locator('#tool-run')).to_be_disabled()
+    fixture['evidence'][0] = mode
+    page.check('#tool-confirm')
+    expect(page.locator('#tool-run')).to_be_enabled()
+    with page.expect_response(lambda r: r.url.endswith('/api/tools/watcher/runs')) as run_reply:
+        page.click('#tool-run')
+    reply = run_reply.value
+    expect(page.locator('#tools')).to_have_attribute('aria-busy', 'false', timeout=SERVER_WORK_MS)
+    assert reply.status == (202 if mode == 'clear' else 409), reply.text()
+    assert len(runs) == 1
+    assert runs[0] == dict(params=preview_reply.value.request.post_data_json['params'],
+                           seal_digest=preview['seal_digest'], confirm_normal_run=True)
+    expect(page.locator('#tool-run')).to_be_disabled()
+    page.dispatch_event('#tool-run', 'click')
+    expect(page.locator('#tools')).to_have_attribute('aria-busy', 'false', timeout=SERVER_WORK_MS)
+    assert len(runs) == 1
+    with dal.connection_scope(fixture['jobs'].store.database, readonly=True) as db:
+        rows = db.execute('SELECT * FROM jobs').fetchall()
+    assert len(rows) == len(fixture['births']) == (1 if mode == 'clear' else 0)
+    assert fixture['scans'] == ['clear', mode]
+    if mode == 'clear':
+        assert rows[0]['tool_id'] == 'watcher' and rows[0]['state'] == 'admitted'
+        assert reply.json()['job_id'] == rows[0]['job_id']
+    else:
+        assert reply.json()['error'] == 'WATCHER_RUNNING'
+        expect(page.locator('#tools-status')).to_have_text('The job was not started.')
+    assert status_replies and all(r.headers.get(MARK) == '1' for r in status_replies)
 
 
 def test_a_tool_neither_launchable_nor_previewable_is_not_offered(console, browser):
