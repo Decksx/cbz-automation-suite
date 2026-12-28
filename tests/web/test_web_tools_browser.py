@@ -182,8 +182,7 @@ def test_run_sends_exactly_the_previewed_values_once(console, browser):
         previews = _previews(page)
         sent = _record(page, "/api/tools/maintenance/runs",
                        [lambda route: route.fulfill(status=202, json={"job_id": "01TESTJOB"})])
-        # Maintenance is launchable and the watcher previewable only, so both
-        # are offered and maintenance (first by id) is the one loaded. This test
+        # Both tools are offered; maintenance (first by id) is loaded. This test
         # never picks the watcher: its preview would observe the real machine.
         expect(page.locator("#tool-pick-row")).to_be_visible()
         assert page.eval_on_selector_all("#tool-pick option", "(os) => os.map((o) => o.value)") == [
