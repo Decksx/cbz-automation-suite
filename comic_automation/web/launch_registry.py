@@ -217,7 +217,7 @@ class LaunchRegistry:
         """Rebuild only saved argv through a fresh contained parser in the worker.
 
         No browser parameters or cached namespace are authority. The result is
-        checked against the complete v2 seal before the final root recheck.
+        checked against the complete v2/v3 seal before the final root recheck.
         This trusted seam neither admits nor registers watcher launch routes.
         """
         if not isinstance(command, Mapping):
@@ -225,8 +225,15 @@ class LaunchRegistry:
         saved = copy.deepcopy(dict(command))
         seal = saved.get("seal")
         if (saved.get("tool_id") != "watcher" or not isinstance(seal, Mapping)
-                or type(seal.get("version")) is not int or seal["version"] != 2):
+                or type(seal.get("version")) is not int or seal["version"] not in (2,3)):
             raise JobRefused("INVALID_COMMAND")
+        if seal['version'] == 3:
+            from .jobs.launch_spec import WatcherStopBinding
+            WatcherStopBinding.from_document(seal.get('watcher_stop'))
+            if seal.get('stop_policy') != 'watcher-graceful-v1':
+                raise JobRefused('INVALID_COMMAND')
+        elif 'watcher_stop' in seal or seal.get('stop_policy') != 'wait':
+            raise JobRefused('INVALID_COMMAND')
         if (saved.get("kind") != "service" or saved.get("readonly") is not False
                 or saved.get("dry_run") is not False or saved.get("effects") != ["service"]):
             raise JobRefused("WATCHER_START_CLASSIFICATION_CHANGED")
@@ -360,7 +367,12 @@ class LaunchRegistry:
                 stop=metadata[0].raw["stop"], watch_folder=prepared.watch_folder)
             return WatcherPreview(result, _json(response).encode("utf-8"))
 
-        return _prepare_watcher(observer, template, project=project if preview or command is not None else None)
+        stop_binding = None
+        if command is not None and command['seal']['version'] == 3:
+            from .jobs.launch_spec import WatcherStopBinding
+            stop_binding = WatcherStopBinding.from_document(command['seal']['watcher_stop'])
+        return _prepare_watcher(observer, template, project=project if preview or command is not None else None,
+                                stop_binding=stop_binding)
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()
