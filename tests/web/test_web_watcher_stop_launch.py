@@ -1,5 +1,6 @@
 """Trusted derivation over disposable state/files; no watcher or runner launch."""
 from dataclasses import FrozenInstanceError, replace
+import os
 from types import SimpleNamespace
 import pytest
 from comic_automation.web import watcher_stop_launch as m
@@ -79,6 +80,35 @@ def test_selected_path_privacy_denial_refuses(inputs, monkeypatch):
     def denied(*a): raise m.state_dir.StateDirRefused('private path')
     monkeypatch.setattr(m.state_dir, 'check_private', denied)
     with pytest.raises(JobRefused, match='WATCHER_STOP_LAUNCH_UNAVAILABLE'): prepare(inputs)
+
+
+def test_privacy_is_rechecked_after_seal_validation(inputs, monkeypatch):
+    events = []; validate = m.LaunchSpec.validate
+    def checked(*args):
+        events.append('privacy')
+        if events == ['privacy', 'validated', 'privacy']:
+            raise m.state_dir.StateDirRefused('privacy changed during hashing')
+    def validated(spec, doc):
+        validate(spec, doc); events.append('validated')
+    monkeypatch.setattr(m.state_dir, 'check_private', checked)
+    monkeypatch.setattr(m.LaunchSpec, 'validate', validated)
+    with pytest.raises(JobRefused, match='WATCHER_STOP_LAUNCH_UNAVAILABLE'): prepare(inputs)
+    assert events == ['privacy', 'validated', 'privacy']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows private directory ACLs')
+def test_real_privacy_accepts_private_job_and_absent_request(spec, tmp_path):
+    from web_support import private_dir
+    # Deliberately do not use inputs: it stubs the real privacy checker.
+    home = private_dir(tmp_path/'private')
+    job = home/'jobs'/JOB; job.mkdir(parents=True)
+    info = home.stat(); identity = (info.st_dev, info.st_ino)
+    bound = graceful(spec)
+    doc = dict(command(bound), job_id=JOB, nonce='a'*32, state_identity=list(identity), operator='fixture')
+    result = m.prepare_stop_launch(bound, doc, home=home, identity=identity, job_id=JOB, nonce='a'*32)
+    assert result.stop_file == job/'stop.request'
+    assert result.arguments == bound.arguments+('--stop-file', str(job/'stop.request'))
+    assert not result.stop_file.exists()
 
 
 @pytest.mark.parametrize('change', ['request','directory'])
