@@ -160,13 +160,24 @@ def test_tool_routes_require_a_session_and_csrf(web, library):
 def test_list_and_detail(web):
     app, auth, _ = web
     tools = call(app, "GET", "/api/tools", headers=auth).json["tools"]
-    # The watcher's preview has a backend (comic #275) but its Start doesn't
-    # yet: previewable, not launchable, so the page offers Preview without Run.
+    # Both reviewed launch paths are offered; the watcher uses dedicated routes.
     assert {t["id"]: (t["launchable"], t["previewable"]) for t in tools} == {
-        "maintenance": (True, True), "watcher": (False, True)}
+        "maintenance": (True, True), "watcher": (True, True)}
     detail = call(app, "GET", "/api/tools/maintenance", headers=auth).json
     assert detail["defaults"]["dry_run"] is True and detail["schema"]["id"] == "maintenance"
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
+
+
+def test_an_unwired_schema_is_not_offered_as_launchable(web, monkeypatch):
+    from comic_automation.web.tool_schema import validate_tool
+    app, auth, _ = web
+    # A valid schema alone must not grant either generic or dedicated launch.
+    raw = dict(app.tools.tools['maintenance'].raw, id='unwired', label='Unwired fixture')
+    monkeypatch.setitem(app.tools.tools, 'unwired', validate_tool(raw))
+    listed = {t['id']: t for t in call(app, 'GET', '/api/tools', headers=auth).json['tools']}
+    detail = call(app, 'GET', '/api/tools/unwired', headers=auth).json['tool']
+    assert listed['unwired'] == detail
+    assert (detail['launchable'], detail['previewable']) == (False, False)
 
 
 def test_watcher_preview_and_start_require_the_trusted_observer(web):
