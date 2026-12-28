@@ -517,15 +517,23 @@ class JobStore:
             self._check_job(claim.job_id)
             return self._command_document(row, payload)
 
-    def check_before_create(self, claim: RunnerClaim, version: int) -> None:
+    def check_before_create(self, claim: RunnerClaim, version: int, *, job_identity=None) -> None:
         """Refence home, live claim generation and stop intent after fresh I/O.
 
         This reads no command/source hashes. Final reconstruction precedes the
         fresh scan; the runner consumes its deadline after this final identity
         check and immediately before attempted-birth fencing.
+        V3 callers also pin the prepared job directory across fresh observation.
         """
         with self._home(job_id=claim.job_id), dal.connection_scope(self.database, readonly=True) as db:
             row = self._claimed_row(db, claim, version, 'claimed')
+            if job_identity is not None:
+                if (type(job_identity) is not tuple or len(job_identity) != 2
+                        or any(type(x) is not int or x <= 0 for x in job_identity)):
+                    raise JobRefused('INVALID_JOB_DIRECTORY_IDENTITY')
+                current = (self.path/'jobs'/claim.job_id).stat()
+                if (current.st_dev, current.st_ino) != job_identity:
+                    raise JobRefused('JOB_DIRECTORY_IDENTITY_CHANGED')
             if row['stop_requested_ms'] is not None:
                 raise JobRefused('STOP_REQUESTED_BEFORE_BIRTH')
 
