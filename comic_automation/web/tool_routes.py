@@ -30,18 +30,16 @@ _MESSAGES = {
 }
 
 
-# The watcher has dedicated bounded preview/Start routes. Keep its page in
-# preview-only mode until ownership projection and the real browser Start
-# integration are reviewed; generic registry methods still exclude watcher.
-# This is catalogue presentation, never admission authority.
-PREVIEW_ONLY_TOOLS = frozenset({"watcher"})
+# Dedicated routes use the watcher verifier and fresh admission proof. Generic
+# registry methods still exclude it; this flag only offers the reviewed UI.
+DEDICATED_START_TOOLS = frozenset({"watcher"})
 
 
 def _summary(tool) -> dict:
     return {"id": tool.id, "label": tool.raw.get("label", tool.id), "domain": tool.raw.get("domain"),
             "kind": tool.kind, "effects": tool.effects, "dry_run_supported": bool(tool.dry_run_param),
-            "launchable": tool.id in SUPPORTED_TOOLS,
-            "previewable": tool.id in SUPPORTED_TOOLS or tool.id in PREVIEW_ONLY_TOOLS}
+            "launchable": tool.id in SUPPORTED_TOOLS or tool.id in DEDICATED_START_TOOLS,
+            "previewable": tool.id in SUPPORTED_TOOLS or tool.id in DEDICATED_START_TOOLS}
 
 
 def _refusal(exc: JobRefused):
