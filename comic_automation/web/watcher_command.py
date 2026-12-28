@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 
 from . import state_dir
-from .jobs.launch_spec import WatcherStartBinding
+from .jobs.launch_spec import WatcherStartBinding, WatcherStopBinding
 from .jobs.store import MAX_COMMAND_BYTES, JobRefused, _json
 from .watcher_candidate import CandidateReader, CandidateRefused, LedgerCandidate
 from .watcher_mutex import WatchRoot, WatchRootRefused, recheck_watch_root
@@ -44,7 +44,11 @@ class CandidateCommandReader:
             raise CandidateRefused('command_dependency_invalid')
 
     def read(self, root, deadline, cancelled):
-        """Bind one generation, then re-read it and recheck the root last."""
+        """Bind a v2/wait or v3/graceful generation, then recheck root last.
+
+        Recognition supplies status evidence, not a stop-file path or policy
+        capability. Runner derivation and authenticated Stop remain separate.
+        """
         def live():
             if (type(deadline) not in (int,float) or not math.isfinite(deadline)
                     or cancelled.is_set() or self.candidates.clock() >= deadline):
@@ -89,11 +93,24 @@ class CandidateCommandReader:
             seal = command['seal']
             if type(seal) is not dict or hashlib.sha256(_json(seal).encode()).hexdigest()!=candidate.seal_digest:
                 raise CandidateRefused('command_seal_changed')
-            if (type(seal.get('version')) is not int or seal['version']!=2
-                    or seal.get('stop_policy')!='wait' or seal.get('outcome_id')!='watcher-exit-v1'
+            if (type(seal.get('version')) is not int or seal['version'] not in (2,3)
+                    or seal.get('stop_policy')!={2:'wait',3:'watcher-graceful-v1'}[seal['version']]
+                    or seal.get('outcome_id')!='watcher-exit-v1'
                     or type(seal.get('arguments')) is not list
                     or seal['arguments'][:4]!=['-X','utf8','-m','scripts.cbz_watcher']):
                 raise CandidateRefused('command_seal_invalid')
+            if seal['version']==2:
+                if 'watcher_stop' in seal:
+                    raise CandidateRefused('command_seal_invalid')
+            else:
+                # Recognize the fixed policy without deriving/opening its path.
+                # This status evidence grants no Stop or launch capability.
+                WatcherStopBinding.from_document(seal.get('watcher_stop'))
+                arguments = seal['arguments']
+                if (any(type(a) is not str or '\0' in a for a in arguments)
+                        or any(a.startswith('--') and '--stop-file'.startswith(a.split('=',1)[0])
+                               for a in arguments)):
+                    raise CandidateRefused('command_seal_invalid')
             binding = WatcherStartBinding.from_document(seal.get('watcher_start'))
             if binding.root_identity!=root.identity or binding.identity_key!=root.mutex_name:
                 raise CandidateRefused('command_root_changed')
