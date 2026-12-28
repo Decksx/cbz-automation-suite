@@ -1,5 +1,23 @@
 # Job-bound watcher stop launch preparation — 2026-12-28
 
+## Privacy-check review witnesses
+
+Claude's review of 64f0386 caught 16 of 17 controls; removing only the final
+privacy check survived. A new test allows the first check, completes real seal
+validation, then refuses the second check. It requires the fixed unavailable
+diagnostic and the exact privacy/validated/privacy order.
+
+A second test bypasses the stubbed inputs fixture entirely. On Windows it creates
+a real private_dir home and inherited jobs/<id> directory, then runs the helper
+with the actual check_private and an absent stop.request. It verifies the derived
+argv/path and that the request remains absent. No ACL checker is stubbed there.
+
+Fresh helper/seal/preview/reconstruction regression: 135 passed in 12.83 seconds.
+Removing only the post-validation privacy check in memory yields one failed
+(the new refusal witness) and one passed (the real private happy path). There
+are now 24 helper cases. Production files are unchanged from 64f0386. Diff check
+is clean; fresh review, both CI events and connector remain Claude's gates.
+
 prepare_stop_launch validates a trusted v3 spec and immutable command against
 separate pinned home/identity and expected live-claim job ID/nonce inputs. It
 derives only <home>/jobs/<job_id>/stop.request and appends exactly one canonical
