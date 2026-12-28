@@ -134,3 +134,21 @@ def test_admission_gate_rejects_bad_v3_before_observation(runner_fixture,mode):
     db = store(request=request,watcher_start_observer=observer(observed,clock=lambda:0.))
     with pytest.raises(JobRefused): db.admit({})
     assert attempts == []
+
+
+@pytest.mark.parametrize('identity', [(True,1),(0,1)])
+def test_final_store_fence_rejects_invalid_job_identity_directly(runner_fixture,identity):
+    from comic_automation.web.jobs import win32
+    _, _, _, db, row, *_ = admit_v3(runner_fixture)
+    with db.claim(row['job_id'],row['nonce'],win32.current_identity()) as claim:
+        with pytest.raises(JobRefused,match='^INVALID_JOB_DIRECTORY_IDENTITY$'):
+            db.check_before_create(claim,2,job_identity=identity)
+
+
+def test_private_composer_rejects_wire_stop_binding_before_operation(registry_fixture,monkeypatch):
+    from comic_automation.web.watcher_registry import _prepare_watcher
+    _, observer, *_ = registry_fixture
+    monkeypatch.setattr(observer,'_prepare_registry',lambda *a:pytest.fail('bad binding reached operation'))
+    with pytest.raises(JobRefused,match='^INVALID_WATCHER_STOP_BINDING$'):
+        _prepare_watcher(observer,lambda *a:pytest.fail('bad binding built template'),
+                         stop_binding=WatcherStopBinding().document())
