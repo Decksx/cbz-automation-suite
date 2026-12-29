@@ -1051,10 +1051,31 @@ def run_ai_decensor(cbz_path: Path, destination_dir: str | Path) -> Path | None:
     return backup_path
 
 
+# Longest single path component NTFS (and most filesystems) accept, in
+# UTF-16 code units.
+_MAX_NAME_UNITS = 255
+
+
+def _hidden_sibling(path: Path, suffix: str) -> Path:
+    """``.<name><suffix>`` beside *path*: a temporary name nothing reads as a book.
+
+    The prefix and suffix lengthen the name, so a long library name (long
+    light-novel titles pass 240 characters) would become invalid (WinError
+    123) and every pass would fail the same way. A name that would not fit
+    becomes ``.<sha256 prefix of the name><suffix>`` instead, which is
+    stable for one name and always fits.
+    """
+    name = f".{path.name}{suffix}"
+    if len(name.encode("utf-16-le")) // 2 <= _MAX_NAME_UNITS:
+        return path.with_name(name)
+    digest = hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:32]
+    return path.with_name(f".{digest}{suffix}")
+
+
 def restore_ai_decensor_backups(processed: list[tuple[Path, Path]]) -> None:
     """Restore earlier archives when a later archive in the batch fails."""
     for archive_path, backup_path in reversed(processed):
-        rollback_path = archive_path.with_name(f".{archive_path.name}.ai-rollback.tmp")
+        rollback_path = _hidden_sibling(archive_path, ".ai-rollback.tmp")
         try:
             shutil.copy2(backup_path, rollback_path)
             with zipfile.ZipFile(rollback_path) as archive:
@@ -1643,6 +1664,15 @@ def _destinations_guard_lookup(key: str):
 LANDING_SUFFIX = ".cbz-landing"
 
 
+def _landing_path(dest: Path) -> Path:
+    """The hidden partial-copy path for a cross-volume landing on *dest*.
+
+    `_clear_stale_landings` maps a shortened (hashed) partial back to its
+    book by hashing the names in the folder.
+    """
+    return _hidden_sibling(dest, LANDING_SUFFIX)
+
+
 def _same_volume(src: Path, dest_dir: Path) -> bool:
     try:
         return os.stat(src).st_dev == os.stat(dest_dir).st_dev
@@ -1664,7 +1694,7 @@ def _land(src: Path, dest: Path) -> bool:
         log.warning(f"    '{dest.name}' was taken by another arrival meanwhile; "
                     f"'{src}' stays for the next pass.")
         return False
-    partial = dest.with_name(f".{dest.name}{LANDING_SUFFIX}")
+    partial = _landing_path(dest)
     try:
         if _same_volume(src, dest.parent):
             shutil.move(str(src), str(dest))
@@ -1702,14 +1732,34 @@ def _clear_stale_landings(dest_folder: Path) -> None:
     except OSError:
         return
     for series_dir in series_dirs:
-        stale = [p for p in series_dir.glob("*.cbz") if p.is_file() and p.stat().st_size == 0]
-        stale += [p.with_name(p.name[1:-len(LANDING_SUFFIX)])
-                  for p in series_dir.glob(f".*{LANDING_SUFFIX}")]
-        for dest in stale:
+        # Partials are listed before the books: a landing creates its
+        # reservation before its partial, so any partial seen here whose
+        # landing is still in progress has its reservation in *books*.
+        partials = list(series_dir.glob(f".*{LANDING_SUFFIX}"))
+        books = [p for p in series_dir.glob("*.cbz") if p.is_file()]
+        by_partial = {_landing_path(p).name: p for p in books}
+        stale = {p for p in books if p.stat().st_size == 0}
+        for partial in partials:
+            dest = by_partial.get(partial.name)
+            if dest is None:
+                derived = partial.name[1:-len(LANDING_SUFFIX)]
+                if derived.lower().endswith(".cbz"):
+                    dest = partial.with_name(derived)
+                else:
+                    # A hashed partial whose name is gone from the folder:
+                    # its landing (which always holds a reservation) is over.
+                    try:
+                        partial.unlink(missing_ok=True)
+                        log.warning(f"  Removed a partial copy left by a crash: {partial}")
+                    except OSError as e:
+                        log.error(f"  Could not clear a crashed landing at {partial}: {e}")
+                    continue
+            stale.add(dest)
+        for dest in sorted(stale):
             with _destination_lock(dest) as owned:
                 if not owned:
                     continue
-                partial = dest.with_name(f".{dest.name}{LANDING_SUFFIX}")
+                partial = _landing_path(dest)
                 try:
                     if dest.is_file() and dest.stat().st_size == 0:
                         dest.unlink()
