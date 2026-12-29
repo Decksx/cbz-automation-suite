@@ -1664,6 +1664,10 @@ def _destinations_guard_lookup(key: str):
 LANDING_SUFFIX = ".cbz-landing"
 
 
+# The stem of a shortened name made by _hidden_sibling.
+_HASHED_STEM = re.compile(r"[0-9a-f]{32}")
+
+
 def _landing_path(dest: Path) -> Path:
     """The hidden partial-copy path for a cross-volume landing on *dest*.
 
@@ -1732,18 +1736,21 @@ def _clear_stale_landings(dest_folder: Path) -> None:
     except OSError:
         return
     for series_dir in series_dirs:
-        # Partials are listed before the books: a landing creates its
+        # Partials are listed before the files: a landing creates its
         # reservation before its partial, so any partial seen here whose
-        # landing is still in progress has its reservation in *books*.
+        # landing is still in progress has its reservation in *landed*.
+        # Every landed file counts, not only books: .cbr and ancillary
+        # files go through _land too.
         partials = list(series_dir.glob(f".*{LANDING_SUFFIX}"))
-        books = [p for p in series_dir.glob("*.cbz") if p.is_file()]
-        by_partial = {_landing_path(p).name: p for p in books}
-        stale = {p for p in books if p.stat().st_size == 0}
+        landed = [p for p in series_dir.iterdir()
+                  if p.is_file() and not p.name.endswith(LANDING_SUFFIX)]
+        by_partial = {_landing_path(p).name: p for p in landed}
+        stale = {p for p in landed if p.suffix.lower() == ".cbz" and p.stat().st_size == 0}
         for partial in partials:
             dest = by_partial.get(partial.name)
             if dest is None:
                 derived = partial.name[1:-len(LANDING_SUFFIX)]
-                if derived.lower().endswith(".cbz"):
+                if not _HASHED_STEM.fullmatch(derived):
                     dest = partial.with_name(derived)
                 else:
                     # A hashed partial whose name is gone from the folder:

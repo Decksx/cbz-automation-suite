@@ -141,3 +141,46 @@ def test_ai_rollback_restores_a_long_name(tmp_path):
 
     assert _payload(archive) == 123
     assert [p.name for p in archive.parent.iterdir()] == [LONG_NAME]
+
+
+CBR_LONG = LONG_NAME[:-4] + ".cbr"
+
+
+@pytest.mark.parametrize("name", [CBR_LONG, "Berserk Ch. 1.cbr", "cover.jpg"])
+def test_a_non_cbz_landing_in_progress_is_left_alone(tmp_path, name):
+    """.cbr and ancillary files land through the same path (Codex, PR #304)."""
+    series_dir = tmp_path / "library" / "Series"
+    reservation = series_dir / name
+    series_dir.mkdir(parents=True)
+    reservation.touch()
+    partial = watcher._landing_path(reservation)
+    partial.write_bytes(b"copying")
+
+    with watcher._destination_lock(reservation) as owned:
+        assert owned
+        watcher._clear_stale_landings(tmp_path / "library")
+
+    assert reservation.exists() and partial.exists()
+
+
+@pytest.mark.parametrize("name", [CBR_LONG, "Berserk Ch. 1.cbr"])
+def test_a_crashed_non_cbz_landing_is_cleared(tmp_path, name):
+    series_dir = tmp_path / "library" / "Series"
+    reservation = series_dir / name
+    series_dir.mkdir(parents=True)
+    reservation.touch()
+    watcher._landing_path(reservation).write_bytes(b"half a copy")
+
+    watcher._clear_stale_landings(tmp_path / "library")
+
+    assert list(series_dir.iterdir()) == []
+
+
+def test_an_empty_non_cbz_file_without_a_partial_is_kept(tmp_path):
+    series_dir = tmp_path / "library" / "Series"
+    series_dir.mkdir(parents=True)
+    (series_dir / "notes.txt").touch()
+
+    watcher._clear_stale_landings(tmp_path / "library")
+
+    assert [p.name for p in series_dir.iterdir()] == ["notes.txt"]
