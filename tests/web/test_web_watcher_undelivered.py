@@ -4,8 +4,9 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 import pytest
 from comic_automation.database import dal
-from comic_automation.web.jobs import stop_undelivered as m, stop_receipt
-from comic_automation.web.jobs.store import JobRefused
+from comic_automation.web.jobs import stop_undelivered as m, stop_receipt, receipts
+from comic_automation.web.jobs.store import JobRefused, ProcessIdentity
+from comic_automation.web.state_dir import StateDirRefused
 from test_web_watcher_stop_delivery import delivery, intent, runner_fixture  # noqa: F401
 
 pytestmark=pytest.mark.skipif(os.name!='nt',reason='Windows private runner claim')
@@ -108,3 +109,53 @@ def test_corrupt_no_delivery_event_cannot_prove_a_receipt(proof_isolated,monkeyp
         patch.setattr(dal,'connection_scope',corrupt)
         with pytest.raises(JobRefused,match='^RECEIPT_STOP_UNDELIVERED_MISMATCH$'):
             stop_receipt.born_stop_evidence(store,row)
+
+
+@pytest.mark.parametrize('fault',['missing','time','details'])
+def test_intent_event_is_required_before_recording_no_delivery(proof_isolated,monkeypatch,fault):
+    """Corrupt only the intent read; delegate writes so bypassing the guard is observable."""
+    store,claim,_,_=proof_isolated; scope=dal.connection_scope
+    @contextmanager
+    def corrupt(*args,**kwargs):
+        with scope(*args,**kwargs) as db:
+            class Proxy:
+                def __getattr__(self,name): return getattr(db,name)
+                def execute(self,sql,params=()):
+                    cursor=db.execute(sql,params)
+                    if 'SELECT at_ms,details_json FROM job_events' not in sql: return cursor
+                    rows=[dict(value) for value in cursor.fetchall()]
+                    if fault=='missing': rows=[]
+                    elif fault=='time': rows[0]['at_ms']+=1
+                    else: rows[0]['details_json']='{}'
+                    return SimpleNamespace(fetchall=lambda:rows)
+            yield Proxy()
+    with monkeypatch.context() as patch:
+        patch.setattr(dal,'connection_scope',corrupt)
+        with pytest.raises(JobRefused,match='^STOP_UNDELIVERED_INTENT_REQUIRED$'): call(proof_isolated)
+    assert all(e['event']!='operator_stop_not_delivered' for e in store.events(claim.job_id))
+
+
+def test_privacy_is_rechecked_after_native_proof_before_the_event(proof_isolated,monkeypatch):
+    store,claim,_,_=proof_isolated; check=store._check_job; native_done=[]
+    def proof(*args): native_done.append(True); return 0,{}
+    def privacy(job_id):
+        if native_done: raise StateDirRefused('privacy changed during proof')
+        return check(job_id)
+    with monkeypatch.context() as patch:
+        patch.setattr(m,'_native_log_proof',proof)
+        patch.setattr(store,'_check_job',privacy)
+        with pytest.raises(StateDirRefused,match='privacy changed during proof'): call(proof_isolated)
+    assert native_done and not claim._closed
+    assert all(e['event']!='operator_stop_not_delivered' for e in store.events(claim.job_id))
+
+
+def test_receipt_end_cannot_precede_the_later_no_delivery_record(proof_isolated,monkeypatch):
+    store,claim,_,_=proof_isolated
+    monkeypatch.setattr(store,'clock_ms',lambda:1100)
+    row=call(proof_isolated)
+    assert row['stop_requested_ms']==1000
+    assert stop_receipt.born_stop_evidence(store,row)['no_delivery_recorded_ms']==1100
+    child=ProcessIdentity(row['child_pid'],int(row['child_created_at']),claim.runner.session_id)
+    with pytest.raises(JobRefused,match='^EXIT_RECEIPT_PREDATES_STOP$'):
+        receipts._bound_document(store,row,claim,SimpleNamespace(identity=child,name=row['job_object_name']),
+                                  0,{},1050,'succeeded')
