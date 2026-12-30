@@ -178,8 +178,11 @@ alternate, one stage at a time:
 3. Queue and run page SHA: `comic_page_hashing.py --enqueue-missing
    --limit N`.
 
-Repeat each in bounded batches until its queue is empty before moving
-to the next. Any batch can be stopped, and the next run picks up what's
+Repeat each in bounded batches before moving to the next. A stage is
+done only when a fresh enqueue pass reports `enqueued = 0` and no jobs
+of that type are left queued. An empty queue after one batch isn't
+enough, because each run enqueues at most N, so eligible books can
+still be waiting to be queued. Any batch can be stopped, and the next run picks up what's
 left.
 - **Perceptual hashing isn't touched, neither queuing nor running.** The
   working agreement says "Do not enqueue a batch, start a worker, or run
