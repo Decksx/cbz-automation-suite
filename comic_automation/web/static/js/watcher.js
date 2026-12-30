@@ -83,14 +83,15 @@ function showState(state) {
   pill.className = tone ? `pill ${tone}` : "pill";
 }
 
-// The console's own job behind a console-owned watcher, or null. A failed read
-// only hides Stop; it never changes the watcher verdict.
+// The console's own job behind a console-owned watcher: null when there isn't
+// one, undefined when the read failed. The caller decides what a failed read
+// means, because mid-stop it must not look like the stop was forgotten.
 async function consoleJob(data) {
   if (data.owner !== "console" || data.job_id === null) return null;
   try {
     return (await api("GET", `/api/jobs/${encodeURIComponent(data.job_id)}`)).job ?? null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -185,7 +186,14 @@ export function startWatcher({ announce, openJob } = {}) {
     try {
       data = await api("GET", "/api/watcher");
       if (!validWatcher(data)) failure = "The server's answer wasn't understood.";
-      else job = await consoleJob(data);
+      else {
+        const read = await consoleJob(data);
+        // A failed job read keeps a pending stop's job, so the card stays on
+        // Stopping and the next poll retries (Codex, #314 comment 8227428691).
+        // Without a pending stop it just hides Stop until a later check.
+        if (read !== undefined) job = read;
+        else if (job?.stop_requested_ms == null || job.job_id !== data.job_id) job = null;
+      }
     } catch (err) {
       failure = err.message || "The request failed.";
     }
