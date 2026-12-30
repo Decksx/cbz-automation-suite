@@ -189,6 +189,28 @@ def test_a_failed_job_read_mid_stop_stays_stopping_and_keeps_checking(console, b
         page.context.close()
 
 
+def test_a_finished_job_behind_a_cached_running_answer_keeps_checking(console, browser):
+    """Connector P2 on #314: the job can close before the five-second watcher
+    cache expires. The card must stay on Stopping and keep polling until the
+    watcher itself reads Stopped, not settle on a stale Running."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    ended = dict(asked, state="succeeded", state_version=6, outcome="succeeded", exit_code=0)
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(dict(MINE, cached=True)),
+                                  _reply(dict(MINE, cached=True)), _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), _detail(ended)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+    finally:
+        page.context.close()
+
+
 def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, browser):
     page, calls = _page(browser, console, {
         ("GET", "/api/watcher"): [_reply(dict(MINE, state="unverified", pid=None))],
