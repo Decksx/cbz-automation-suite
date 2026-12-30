@@ -45,14 +45,19 @@ def _identity(value) -> dict:
 
 
 def _proof(store, row, claim, process, pump) -> tuple[int, dict]:
+    """Require Stop provenance, then fresh native/log finality under the live claim."""
+    if row["stop_requested_ms"] is not None:
+        from .stop_receipt import born_stop_evidence
+        born_stop_evidence(store,row)
+    return _native_log_proof(store,row,claim,process,pump)
+
+
+def _native_log_proof(store, row, claim, process, pump) -> tuple[int, dict]:
     """Observe the retained native owner and its actual completed log threads.
 
     Only already-settled threads qualify. Calling LogPump.join(0) here would
     request cancellation of live work, so this is deliberately observational.
     """
-    if row["stop_requested_ms"] is not None:
-        from .stop_receipt import born_stop_evidence
-        born_stop_evidence(store,row)
     if (not isinstance(process, ContainedProcess) or not isinstance(pump, LogPump)
             or pump.source is not process.stdout
             or process.identity.pid != row["child_pid"]
@@ -112,10 +117,11 @@ def _bound_document(store,row,claim,process,code,logs,ended_ms,outcome):
     if row['stop_requested_ms'] is not None:
         from .stop_receipt import born_stop_evidence
         evidence=born_stop_evidence(store,row)
-        if result['ended_ms']<evidence['delivered_ms']:
+        proof_time=evidence.get('no_delivery_recorded_ms',evidence['delivered_ms'])
+        if result['ended_ms']<proof_time:
             raise JobRefused('EXIT_RECEIPT_PREDATES_STOP')
         result.update(version=2,kind='child_exit',state_identity=list(store.identity),
-                      stop={'requested':True,'delivered':True},stop_evidence=evidence)
+                      stop={'requested':True,'delivered':evidence['delivery_event_seq'] is not None},stop_evidence=evidence)
     return result
 
 
