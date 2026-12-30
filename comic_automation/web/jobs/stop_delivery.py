@@ -19,7 +19,16 @@ def deliver_stop_intent(store, claim, previous, prepared):
     A repeat needs both the matching private file and the committed delivery event.
     Storage failure after rename leaves admission/claim held and requires recovery;
     mere file presence is never promoted to a successful delivery on a new call.
+    STOP_DELIVERY_UNAVAILABLE means I/O failed at an unknown publication stage;
+    it must never be presented as proof that the watcher received no signal.
     """
+    try:
+        return _deliver_stop_intent(store,claim,previous,prepared)
+    except OSError:
+        raise JobRefused('STOP_DELIVERY_UNAVAILABLE') from None
+
+
+def _deliver_stop_intent(store, claim, previous, prepared):
     if type(prepared) is not StopLaunch:
         raise JobRefused('STOP_DELIVERY_BINDING_REQUIRED')
     row = adopt_stop_intent(store,claim,previous)
