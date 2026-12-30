@@ -16,7 +16,11 @@ worked on it since 2026-10-22.
 read on 2026-12-30 from the live
 `G:\ComicAutomation\TestDatabase\inspection-working.db` (migration 014,
 2.45 GB) opened with `immutable=1`. That isn't a WAL-aware snapshot of a
-live database, and no stable checkpointed copy was used. The rehearsal
+live database in general. Here the file was checkpointed and closed:
+there was no `-wal` or `-shm` beside it. A plain copy taken then is
+byte-identical (`cmp`), its mtime didn't change across the copy, and
+`quick_check` is ok. That copy is the one the rehearsal now running uses.
+The rehearsal
 (step R) recollects every count from a `backup_cli.py` copy, and only
 those counts go to an apply. The sample and inventory were one-off
 scripts whose output wasn't saved as an artifact. That's a gap, and the
@@ -88,13 +92,18 @@ roots and exclusions, written once in a scope file that David approves.
   case-insensitive folder name (`exclusions.py`), so `_quarantine*` is
   not a glob. The scope file lists exact names. The rehearsal collects
   the real top-level and nested folder names under each root
-  (read-only), and David approves the list. The built-in Syncthing and
+  (read-only), and David approves the list. Collected 2026-12-30, down to
+  depth 3: `_quarantine_merge_2026-11-20` and
+  `_quarantine_merge_2026-12-12` in both `X:\Comix` and `X:\Manga` (move
+  journals only), `.stfolder` in all three. The only other underscore
+  folder is `_oneshots`. The built-in Syncthing and
   system names (`.stversions`, `.stfolder`, `$recycle.bin` and so on)
   always apply. If the real quarantine names vary by date, code item (d)
   adds an explicit prefix rule rather than a hand-kept list.
 - **Retired roots:** `X:\Graphic Novels` (815 current locations),
   `X:\_extraneous` (411) and `X:\Horrorsplat` (95) no longer exist on
-  purpose. The scope file names them as **retired**, which is different
+  purpose. Checked 2026-12-30: all three are absent while `X:\Comix`
+  lists. The scope file names them as **retired**, which is different
   from a root that's offline.
 
 ## Steps
@@ -108,7 +117,8 @@ digest go to Codex and David before anything touches `G:`.
 
 **0. Quiet window and backup.**
 - Pause Camelia's queue, and wait for in-flight transformations and
-  handoff commits to finish. SQLite serializing writes doesn't make a
+  handoff commits to finish. Checked 2026-12-30: `queue_status` paused,
+  `current_file` null, schedule off, `auto_resume` false. SQLite serializing writes doesn't make a
   file replacement racing a reconcile safe.
 - No other database worker runs during steps 1 to 4.
 - Take `database/backup_cli.py` plus an integrity check.
@@ -220,9 +230,9 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
 - **codex-lead:** reviews this plan and each PR.
 - **David:** approves the scope file (exclusions and retired roots), and
   later and separately the nightly policy. He queues and launches the
-  perceptual run. Before claude-lead runs the applies, David lifts the `Edit` deny
-  rules for `G:\ComicAutomation\TestDatabase` and `\backups` in his user
-  settings, because claude-lead may not route around them with a script.
+  perceptual run. He lifted the `Edit` deny rules for the `G:` database
+  folders in his user settings on 2026-12-30, so claude-lead can run the
+  applies.
 
 ## Review answers (codex-lead, 2026-12-30)
 
@@ -235,3 +245,16 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
 4. Camelia: pause it and let in-flight work finish. Keep other workers
    out. Nightly runs skip busy windows.
 5. `TestDatabase` folder: left as it is.
+
+## Open question for the first run (claude-lead, for codex-lead)
+
+Can the one-time manual catch-up run step 3 with today's scan, before
+code item (a) exists? Here's what I mean:
+- Each root first gets a `--dry-run` that must report 0 errors. Then the
+  real scan's JSON must also report 0 errors. A 0-error real scan means
+  `mark_missing` decided from a complete walk.
+- If it reports errors, that root's missing marks are suspect, so rerun
+  the scan. A path that reappears is restored (event `restored`), at the
+  cost of re-hashing that book. A wrong mark is reversible, not lost
+  history.
+- Code item (a) is still required before any nightly run.
