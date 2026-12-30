@@ -278,6 +278,11 @@ class Supervisor:
         from ..launch_registry import ENV_COPY
         environment = {key: value for key, value in os.environ.items() if key.upper() in ENV_COPY}
         environment[STATE_DIR_ENV] = str(self.store.path)
+        # The runner reloads console.toml with this environment. The registry's
+        # environment source must resolve as it did here, or the rebuilt
+        # --number-style-registry differs from the sealed one and every watcher
+        # launch refuses. Launched tools still never see CBZ_* variables.
+        environment["CBZ_NUMBER_STYLE_REGISTRY"] = self.state.config.number_style_registry
         environment["CBZ_CONSOLE_STATE_IDENTITY"] = ":".join(map(str, self.store.identity))
         return subprocess.Popen([str(Path(sys.executable).resolve()), "-E", "-s", "-m",
             "comic_automation.web.jobs.runner", row["job_id"], row["nonce"]],
