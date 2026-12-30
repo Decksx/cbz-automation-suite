@@ -248,6 +248,27 @@ def test_a_failed_first_check_right_after_stop_keeps_checking(console, browser):
         page.context.close()
 
 
+def test_a_pending_job_that_turns_uncertain_reaches_recheck(console, browser):
+    """Connector P2 on 5e76e61: once the runner is gone, the watcher answer
+    reads unverified with no job id. The pending job is re-read by its own id,
+    so its move to uncertain ends Stopping and offers Re-check."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    lost_owner = dict(MINE, state="unverified", owner="unverified", job_id=None, pid=None)
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(MINE), _reply(lost_owner)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), _detail(asked), _detail(dict(asked, state="uncertain"))],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        expect(page.locator("#watcher-stop-note")).to_contain_text("use Re-check to clear it", timeout=WAIT_MS)
+        expect(page.locator("#watcher-state")).to_have_text("Can't confirm")
+    finally:
+        page.context.close()
+
+
 def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, browser):
     page, calls = _page(browser, console, {
         ("GET", "/api/watcher"): [_reply(dict(MINE, state="unverified", pid=None))],
