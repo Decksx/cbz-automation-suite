@@ -83,13 +83,17 @@ function showState(state) {
   pill.className = tone ? `pill ${tone}` : "pill";
 }
 
-// The console's own job behind a console-owned watcher: null when there isn't
-// one, undefined when the read failed. The caller decides what a failed read
-// means, because mid-stop it must not look like the stop was forgotten.
-async function consoleJob(data) {
-  if (data.owner !== "console" || data.job_id === null) return null;
+// The job to show Stop state for: the console-owned watcher's job, or else the
+// job of a stop already pending (pendingId), which is re-read by its own id
+// whatever the watcher answer names, so a job that turns uncertain mid-stop
+// still reaches Re-check (connector P2 on 5e76e61). null when there's no job,
+// undefined when the read failed; mid-stop a failed read must not look like
+// the stop was forgotten, so the caller decides.
+async function consoleJob(data, pendingId) {
+  const id = data.owner === "console" && data.job_id !== null ? data.job_id : pendingId;
+  if (id === null) return null;
   try {
-    return (await api("GET", `/api/jobs/${encodeURIComponent(data.job_id)}`)).job ?? null;
+    return (await api("GET", `/api/jobs/${encodeURIComponent(id)}`)).job ?? null;
   } catch {
     return undefined;
   }
@@ -190,17 +194,15 @@ export function startWatcher({ announce, openJob } = {}) {
       data = await api("GET", "/api/watcher");
       if (!validWatcher(data)) failure = "The server's answer wasn't understood.";
       else {
-        const read = await consoleJob(data);
-        // A failed job read keeps a pending stop's job, so the card stays on
-        // Stopping and the next poll retries (Codex, #314 comment 8227428691).
-        // Without a pending stop it just hides Stop until a later check.
-        // Likewise an answer that names no console job but isn't Stopped (a
-        // busy or timed-out observer reads unknown/unverified with no job id)
-        // keeps the pending stop and its polling (connector P2 on bf8dc8b).
-        const pending = job?.stop_requested_ms != null;
-        if (read === null && pending && data.state !== "stopped") { /* keep job */ }
-        else if (read !== undefined) job = read;
-        else if (!pending || job.job_id !== data.job_id) job = null;
+        // A pending stop's job is always re-read, even when the answer names
+        // no console job (a busy observer reads unknown/unverified with no id,
+        // connector P2 on bf8dc8b). A failed read keeps it, so the card stays
+        // on Stopping and the next poll retries (Codex, comment 8227428691).
+        // Without a pending stop a failed read just hides Stop.
+        const pendingId = job?.stop_requested_ms != null ? job.job_id : null;
+        const read = await consoleJob(data, pendingId);
+        if (read !== undefined) job = read;
+        else if (pendingId === null) job = null;
       }
     } catch (err) {
       failure = err.message || "The request failed.";
