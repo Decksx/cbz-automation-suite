@@ -76,11 +76,13 @@ def fixture(tmp_path, monkeypatch):
     observer.wait_closed()
 
 
-def test_registry_builds_v2_seal_with_real_fresh_defaults_and_omission(fixture):
+def test_registry_builds_v3_seal_with_real_fresh_defaults_and_omission(fixture):
     reg, obs, source, schema, defaults, calls = fixture
     result = reg.prepare_watcher({'ai_decensor':True},obs)
     doc = result.spec.seal_document()
-    assert doc['version']==2 and result.watch_folder==str(source.parents[2]/'intake')
+    assert doc['version']==3 and result.watch_folder==str(source.parents[2]/'intake')
+    assert doc['stop_policy']=='watcher-graceful-v1'
+    assert doc['watcher_stop']=={'version':1,'policy':'job-stop-file-v1','relative_path':'stop.request'}
     assert doc['cwd']==str(source.parent.parent)
     for flag in ('--resolver-comix-root','--resolver-manga-root','--resolver-quarantine-root','--ai-decensor-archive-dir'):
         assert flag not in doc['arguments']
