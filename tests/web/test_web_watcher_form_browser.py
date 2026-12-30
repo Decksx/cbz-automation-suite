@@ -35,6 +35,25 @@ sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
 
 TOOL = load_registry()["watcher"]
+
+
+# The media-naming registry is a ``fixed`` parameter: the console supplies it
+# from configuration (ConsoleConfig.fixed_values), never the browser. These
+# tests supply the same default a LaunchRegistry without configuration uses.
+from comic_automation.web import argv as _argv
+from comic_automation.web.launch_registry import DEFAULT_NUMBER_STYLE_REGISTRY
+
+FIXED = {"naming.number_style_registry": DEFAULT_NUMBER_STYLE_REGISTRY}
+# Always emitted last: the registry is the watcher schema's final parameter.
+REGISTRY_ARGS = ["--number-style-registry", DEFAULT_NUMBER_STYLE_REGISTRY]
+
+
+def build_argv(tool, supplied, fixed=FIXED):
+    return _argv.build_argv(tool, supplied, fixed)
+
+
+def resolve_params(tool, supplied, fixed=FIXED):
+    return _argv.resolve_params(tool, supplied, fixed)
 STOP = {"mode": "wait", "gate": "M6c-owned-graceful-stop",
         "reason": TOOL.raw["stop"]["reason"]}
 
@@ -138,8 +157,8 @@ def test_switched_off_settings_are_hidden_and_never_sent(watcher_page):
     assert params == {"series_resolver": False, "ai_decensor": True,
                       "ai_decensor_models": ["black_bars", "mosaic"],
                       "ai_decensor_archive_dir": "", "ai_decensor_reprocess": False}
-    assert build_argv(TOOL, params)[-4:] == ["--ai-decensor-model", "black_bars",
-                                             "--ai-decensor-model", "mosaic"]
+    assert build_argv(TOOL, params)[-6:] == ["--ai-decensor-model", "black_bars",
+                                             "--ai-decensor-model", "mosaic", *REGISTRY_ARGS]
 
 
 def test_a_hidden_group_comes_back_with_the_values_left_in_it(watcher_page):
@@ -167,7 +186,7 @@ def test_stages_are_read_in_order_and_stop_at_the_first_empty_one(watcher_page, 
     if expected is None:
         assert "ai_decensor_models" not in params
         # Left out means the server's default, never the explicit [] it refuses.
-        assert build_argv(TOOL, params)[-2:] == ["--ai-decensor-model", "black_bars"]
+        assert build_argv(TOOL, params)[-4:] == ["--ai-decensor-model", "black_bars", *REGISTRY_ARGS]
     else:
         assert params["ai_decensor_models"] == expected
         build_argv(TOOL, params)
