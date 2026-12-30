@@ -1,5 +1,43 @@
 # Born-child Stop receipt protocol v2 — 2026-12-30
 
+## Review follow-up and the undelivered born-child branch
+
+Claude's review at 188e0e3 caught 11/15 controls; two early evidence calls are
+equivalent because _bound_document rebuilds the proof before either live or
+recovery receipt acceptance. They remain as layered checks. New tests pin the
+two other survivors inside born_stop_evidence: whitespace preserves parsed
+command JSON but changes its immutable digest, requiring COMMAND_DIGEST_CHANGED.
+Two digest-consistent v3 commands with wrong classification or policy must raise
+INVALID_WATCHER_START_REQUEST before any event query. Removing digest validation
+fails 1 test; removing binding_for fails 2. Runtime is unchanged from 188e0e3.
+Final focused run: **34 passed in 37.89 seconds**. Diff check passes; no full
+local suite was rerun. The earlier 82/46-test measurements below remain
+attributed to that unchanged runtime.
+
+An accepted but undelivered intent on an already-born child is NOT supported by
+this PR. If natural exit wins before delivery dispatch, publication fences and
+the job holds uncertain without a receipt. If publication or delivery failed,
+the sticky uncertainty likewise cannot produce a receipt. A complete old v1
+receipt cannot erase later intent. Admission stays held even after native/log
+resources settle and the live claim closes. A real contained-child test now pins
+the natural-exit-before-dispatch case with no signal and no exit receipt.
+
+The races slice plans a separate **receipt protocol v2 child_exit** shape with
+stop={requested:true,delivered:false}. It retains non-null child and native exit
+code, normal succeeded/failed mapping, complete native-zero/log proof, pinned
+state identity and intent_version/requested_ms. Its stop_evidence will carry
+delivered_ms=null, delivery_event_seq=null and signal_sha256=null. It must bind
+the retained runner's known publication outcome, such as no dispatch attempt or
+a positively pre-publication failure. Absence of a file or event alone cannot
+establish that branch. Unknown publication stage (including a signal without its
+event) still holds uncertainty; this plan does not reinterpret it as false.
+
+The intended completed UI label is **"Finished after a stop request"**, as in
+#297, without claiming the request caused the exit or was observed. This is
+distinct from prebirth_stop (child=null, exit_code=null and positive no-child
+proof). Neither the undelivered child_exit branch nor prebirth_stop is enabled
+here. Fresh review/CI/connector remain required for this tests/docs follow-up.
+
 This slice adds only the born-child branch. A completed v3 child with proven
 console intent and delivery can now publish and finalize a protocol-v2 receipt
 instead of STOP_RECEIPT_PROTOCOL_REQUIRED. Native job zero, exact runner/child
