@@ -9,6 +9,11 @@
 // from the job row's stop_requested_ms, so it survives a page reload. A job the
 // console couldn't confirm ("uncertain") is cleared from the job's own Re-check
 // button, which verifies the old watcher has really exited first.
+//
+// After a minute of Stopping the card also offers Force stop, behind a warning
+// that it can interrupt a file move. Nothing is ever force stopped without
+// that explicit confirm. A forced job ends failed with outcome force_stopped,
+// shown as "Force stopped" with a pointer to the job's log.
 import { api } from "./api.js";
 import { h } from "./h.js";
 
@@ -32,6 +37,7 @@ const KEYS = ["state", "owner", "pid", "job_id", "display_command", "identity_ke
 
 // Shown on the pill for the console's own job; not part of the DTO above.
 const STOPPING = ["Stopping", "warn"];
+const FORCED = ["Force stopped", "warn"];
 const STOP_POLL_MS = 3000;     // re-check cadence while a stop is pending
 const SLOW_STOP_MS = 60_000;   // after this, say plainly that it's taking a while
 
@@ -77,7 +83,7 @@ function facts(data) {
 }
 
 function showState(state) {
-  const [label, tone] = state === "stopping" ? STOPPING : STATES[state];
+  const [label, tone] = state === "stopping" ? STOPPING : state === "forced" ? FORCED : STATES[state];
   const pill = $("watcher-state");
   pill.textContent = label;
   pill.className = tone ? `pill ${tone}` : "pill";
@@ -106,12 +112,12 @@ const STOP_REFUSALS = {
   NOT_STOPPABLE: "it isn't in a state that can be stopped right now.",
 };
 
-function stopMessage(err) {
+function stopMessage(err, verb = "stopped") {
   if (err.code === "STALE") return "The watcher's status changed while you clicked. Check again, then retry.";
   if (err.status === 409) {
-    return `This watcher can't be stopped from the console: ${STOP_REFUSALS[err.code] ?? err.message}`;
+    return `This watcher can't be ${verb} from the console: ${STOP_REFUSALS[err.code] ?? err.message}`;
   }
-  return `Couldn't ask the watcher to stop: ${err.message || "the request failed."}`;
+  return `Couldn't ask the watcher to ${verb === "stopped" ? "stop" : "force stop"}: ${err.message || "the request failed."}`;
 }
 
 export function startWatcher({ announce, openJob } = {}) {
@@ -128,11 +134,21 @@ export function startWatcher({ announce, openJob } = {}) {
   let stopBusy = false;
   let poll = null;
   let stopping = false;  // a stop is pending, so the card keeps re-checking
+  // Force stop (Codex's POST /api/watcher/force-stop, hive #9154) is offered
+  // only after SLOW_STOP_MS of Stopping, and only after an explicit confirm,
+  // because ending the watcher mid-move can leave a half-written file.
+  const forceButton = $("watcher-force");
+  const forceConfirm = $("watcher-force-confirm");
+  let forceBusy = false;
+  let confirming = false;  // the warning is open, waiting for Yes or Keep waiting
+  let forcedJob = null;    // job id whose force stop the server accepted this session
 
   // Decide what the Stop area shows from one consistent pair of answers.
   function showStop(data) {
     clearTimeout(poll); poll = null;
     stopButton.hidden = true;
+    forceButton.hidden = true;
+    forceConfirm.hidden = true;
     stopNote.hidden = true;
     stopNote.replaceChildren();
     // Any job state but uncertain counts: the job can already have ended while
@@ -145,11 +161,26 @@ export function startWatcher({ announce, openJob } = {}) {
       showState("stopping");
       stopNote.append(`Asked the watcher to stop at ${new Date(job.stop_requested_ms).toLocaleTimeString()}. `
         + "It finishes the file it's working on, then exits.");
-      if (Date.now() - job.stop_requested_ms >= SLOW_STOP_MS) {
+      const slow = Date.now() - job.stop_requested_ms >= SLOW_STOP_MS;
+      if (forcedJob === job.job_id) {
+        stopNote.append(" Force stop requested. Waiting for the watcher to end.");
+      } else if (slow) {
         stopNote.append(" This is taking longer than usual. A big file can take a while, and it's safe to keep waiting.");
+        if (job.state === "running") {
+          forceButton.hidden = confirming;
+          forceButton.disabled = forceBusy;
+          forceConfirm.hidden = !confirming;
+        }
       }
       stopNote.hidden = false;
       poll = setTimeout(refresh, STOP_POLL_MS);
+    } else if (job.outcome === "force_stopped") {
+      showState("forced");
+      const open = h("button", { type: "button" }, "Open job");
+      open.addEventListener("click", () => openJob?.(job.job_id));
+      stopNote.append("The watcher was force stopped, so the file it was working on may be half-finished. "
+        + "Open the job to see its last log lines. ", open);
+      stopNote.hidden = false;
     } else if (job.state === "uncertain") {
       showState("unverified");
       const open = h("button", { type: "button" }, "Open job");
@@ -177,6 +208,28 @@ export function startWatcher({ announce, openJob } = {}) {
       stopError.hidden = false;
     } finally {
       stopBusy = false;
+      await refresh();
+    }
+  }
+
+  async function forceStop() {
+    if (forceBusy || job === null) return;
+    forceBusy = true;
+    $("watcher-force-yes").disabled = true;
+    stopError.hidden = true;
+    try {
+      const reply = await api("POST", "/api/watcher/force-stop",
+        { job_id: job.job_id, nonce: job.nonce, state_version: job.state_version });
+      job = reply.job ?? job;
+      forcedJob = job.job_id;
+      announce?.("Asked the console to force stop the watcher");
+    } catch (err) {
+      stopError.textContent = stopMessage(err, "force stopped");
+      stopError.hidden = false;
+    } finally {
+      forceBusy = false;
+      confirming = false;
+      $("watcher-force-yes").disabled = false;
       await refresh();
     }
   }
@@ -250,5 +303,15 @@ export function startWatcher({ announce, openJob } = {}) {
 
   button.addEventListener("click", refresh);
   stopButton.addEventListener("click", stop);
+  // Opening and closing the warning only flips visibility; the next poll's
+  // showStop keeps it as chosen through `confirming`.
+  forceButton.addEventListener("click", () => {
+    confirming = true; forceButton.hidden = true; forceConfirm.hidden = false;
+    $("watcher-force-yes").focus();
+  });
+  $("watcher-force-no").addEventListener("click", () => {
+    confirming = false; forceConfirm.hidden = true; forceButton.hidden = false;
+  });
+  $("watcher-force-yes").addEventListener("click", forceStop);
   return refresh();
 }
