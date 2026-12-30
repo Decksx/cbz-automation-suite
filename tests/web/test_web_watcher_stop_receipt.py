@@ -1,11 +1,12 @@
 """Stop receipt provenance over real private signals; no native proof is fabricated."""
 from contextlib import contextmanager
 from types import SimpleNamespace
+import json
 import os
 import pytest
 from comic_automation.web.jobs import stop_receipt as m, receipts
 from comic_automation.web.jobs.stop_delivery import deliver_stop_intent
-from comic_automation.web.jobs.store import JobRefused, ProcessIdentity
+from comic_automation.web.jobs.store import JobRefused, ProcessIdentity, _json, _digest
 from test_web_watcher_stop_delivery import delivery, intent, runner_fixture  # noqa: F401
 
 pytestmark=pytest.mark.skipif(os.name!='nt',reason='Windows private signal')
@@ -81,3 +82,32 @@ def test_file_without_delivery_event_stays_uncertain(delivery):
     row=store.get(delivery[1].job_id)
     with pytest.raises(JobRefused,match='^RECEIPT_STOP_DELIVERY_MISMATCH$'):
         m.born_stop_evidence(store,row)
+
+
+def test_command_digest_is_checked_inside_stop_evidence(proven):
+    store,_,row,prepared=proven
+    path=prepared.stop_file.parent/'command.json'
+    path.write_bytes(path.read_bytes()+b' ')  # same parsed JSON, changed immutable bytes
+    with pytest.raises(JobRefused,match='^COMMAND_DIGEST_CHANGED$'):
+        m.born_stop_evidence(store,row)
+
+
+@pytest.mark.parametrize('change',['classification','policy'])
+def test_digest_consistent_bad_v3_policy_refuses_before_event_reads(proven,monkeypatch,change):
+    """The policy guard must run before later signal/event mismatches can hide it."""
+    store,_,row,prepared=proven
+    path=prepared.stop_file.parent/'command.json'; command=json.loads(path.read_bytes())
+    if change=='classification': command['kind']='task'
+    else: command['seal']['stop_policy']='wait'
+    raw=_json(command).encode('utf-8'); path.write_bytes(raw)
+    with m.dal.connection_scope(store.database) as db:
+        db.execute('UPDATE jobs SET kind=?,seal_json=?,command_digest=?,seal_digest=? WHERE job_id=?',
+            (command['kind'],_json(command['seal']),_digest(raw),
+             _digest(_json(command['seal']).encode('utf-8')),row['job_id']))
+    current=store.get(row['job_id'])
+    assert store._command_document(current,raw)==command
+    def forbidden(*args,**kwargs): raise AssertionError('bad policy reached event query')
+    with monkeypatch.context() as patch:
+        patch.setattr(m.dal,'connection_scope',forbidden)
+        with pytest.raises(JobRefused,match='^INVALID_WATCHER_START_REQUEST$'):
+            m.born_stop_evidence(store,current)
