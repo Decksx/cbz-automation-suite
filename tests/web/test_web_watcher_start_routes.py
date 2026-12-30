@@ -214,13 +214,27 @@ def test_real_registry_supervisor_ledger_and_fresh_gate(tmp_path, monkeypatch, r
         assert len(scans) == (2 if mode in ('running','unknown') else 1 if mode == 'accepted' else 0)
         if mode == 'accepted':
             command = json.loads((state.path/'jobs'/reply.json['job_id']/'command.json').read_bytes())
-            assert command['tool_id'] == 'watcher' and command['seal']['version'] == 2
+            assert command['tool_id'] == 'watcher' and command['seal']['version'] == 3
             assert command['seal'] == json.loads(rows[0]['seal_json'])
             # Either alias must hit the same holding ledger, never a second spawn.
             other = next(value for value in ALIASES if value != path)
             again = call(app, 'POST', other, headers=post_headers(auth,csrf), body=body)
             assert again.status == 409 and again.json['error'] == 'INCOMPATIBLE'
             assert len(births) == len(scans) == 1
+            # The actual production verifier now seals a gracefully stoppable
+            # job. Replace only runner birth with a live fixture claim, then
+            # prove the Stop route accepts that stored command unchanged.
+            from comic_automation.web.jobs import win32
+            row=dict(rows[0])
+            claim=jobs.store.claim(row['job_id'],row['nonce'],win32.current_identity())
+            try:
+                current=jobs.store.get(row['job_id'])
+                stopped=call(app,'POST','/api/watcher/stop',headers=post_headers(auth,csrf),
+                    body={key:current[key] for key in ('job_id','nonce','state_version')})
+                assert stopped.status==200,stopped.body
+                assert stopped.json['job']['stop_requested_ms'] is not None
+                assert stopped.json['job']['state']=='claimed'
+            finally:claim.close()
         elif mode in ('running','unknown'):
             assert reply.json['error'] == 'WATCHER_RUNNING'
     finally:
