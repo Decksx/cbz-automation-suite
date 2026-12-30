@@ -115,8 +115,12 @@ digest go to Codex and David before anything touches `G:`.
 - Plan for a long window, not minutes. `apply_repairs` takes
   `BEGIN IMMEDIATE` before re-hashing every target, so an apply that
   proves hundreds of GB holds the writer lock for hours. Step 2 applies
-  in bounded batches (for example per root), each with its own expected
-  count and digest, so no single lock is huge.
+  in bounded batches using the repair command's `--limit`, each with a
+  fresh expected count and digest, so no single lock is huge. Batching
+  never narrows the search: every repair plan searches the full approved
+  scope (all five roots), because `--root` sets where candidates are
+  looked for, and one root at a time could hide a second matching copy
+  in another.
 - Restoring the backup is only done with every writer stopped. There's
   no automatic rollback over later Camelia writes.
 
@@ -154,17 +158,25 @@ retired roots. Its count is in the rehearsal report. A root that's
 merely offline is never on that list.
 
 **5. Drain the job queue.** There isn't one worker that runs every
-stage. `enqueue_missing_stages` queues stages in the order inspect,
-archive SHA, page SHA, perceptual. Each stage has its own command
-(`comic_archive_inspection.py`, `comic_archive_hashing.py`,
-`comic_page_hashing.py`), each running only its own job type, up to
-`--limit` jobs.
-- Catch-up runs those three in that order, in batches with set limits.
-  Each batch can be stopped, and the next run picks up what's left in
-  the queue.
-- **Perceptual hashing isn't included.** The working agreement says the
-  perceptual backfill is launched by the operator, never by claude-lead.
-  Queuing those jobs is fine, but David starts the run.
+stage, and one up-front enqueue pass can't queue a stage whose
+prerequisite hasn't run yet (see the top of
+`comic_automation/jobs/enqueue_missing_stages.py`). So enqueue and run
+alternate, one stage at a time:
+1. Run inspection: `comic_archive_inspection.py --limit N` (step 3
+   already queued these jobs).
+2. Queue and run archive SHA: `comic_archive_hashing.py
+   --enqueue-missing --limit N`.
+3. Queue and run page SHA: `comic_page_hashing.py --enqueue-missing
+   --limit N`.
+
+Repeat each in bounded batches until its queue is empty before moving
+to the next. Any batch can be stopped, and the next run picks up what's
+left.
+- **Perceptual hashing isn't touched, neither queuing nor running.** The
+  working agreement says "Do not enqueue a batch, start a worker, or run
+  the guarded batch runner against production." Both stay with David
+  unless he changes that rule. Automated enqueue calls cover only the
+  three stages above.
 - Rates from the busiest hours in July and August, as rough planning
   numbers: inspection 36k/h, archive hash 31k/h, page hash 21k/h,
   perceptual 2.1k/h.
@@ -207,8 +219,8 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
   then the rehearsal report from a database copy.
 - **codex-lead:** reviews this plan and each PR.
 - **David:** approves the scope file (exclusions and retired roots), and
-  later and separately the nightly policy. He launches the perceptual
-  run. Before claude-lead runs the applies, David lifts the `Edit` deny
+  later and separately the nightly policy. He queues and launches the
+  perceptual run. Before claude-lead runs the applies, David lifts the `Edit` deny
   rules for `G:\ComicAutomation\TestDatabase` and `\backups` in his user
   settings, because claude-lead may not route around them with a script.
 
