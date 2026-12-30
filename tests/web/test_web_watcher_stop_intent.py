@@ -1,6 +1,7 @@
 """Internal intent on temporary ledgers; no signal, watcher or runner birth."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import json
 import os
 import threading
 import pytest
@@ -9,7 +10,7 @@ from comic_automation.web.state_dir import StateDirRefused
 from comic_automation.web.jobs import actions, win32
 from comic_automation.web.jobs.launch_spec import WatcherStopBinding
 from comic_automation.web.jobs.stop_intent import record_stop_intent
-from comic_automation.web.jobs.store import JobRefused, VerifiedRequest
+from comic_automation.web.jobs.store import JobRefused, VerifiedRequest, _digest, _json
 from test_web_watcher_start_gates import fixture as runner_fixture  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.name != 'nt',reason='Windows private ledger/claim')
@@ -141,8 +142,35 @@ def test_non_live_states_do_not_gain_new_intent(intent,state):
         connection.execute('UPDATE jobs SET state=? WHERE job_id=?',(state,row['job_id']))
     before = db.get(row['job_id']),db.events(row['job_id'])
     if state == 'succeeded': assert request(intent) == before[0]
+    elif state == 'uncertain':
+        with pytest.raises(actions.NotStoppable,match='^NOT_STOPPABLE$') as error:
+            request(intent)
+        assert error.value.reason == 'RECHECK_REQUIRED'
     else:
-        with pytest.raises(JobRefused): request(intent)
+        with pytest.raises(JobRefused,match='^WATCHER_PREBIRTH_STOP_NOT_READY$'):
+            request(intent)
+    assert before == (db.get(row['job_id']),db.events(row['job_id']))
+
+
+@pytest.mark.parametrize('change',['classification','policy'])
+def test_digest_consistent_v3_command_still_requires_watcher_classification_and_policy(intent,change):
+    """A matching digest proves bytes, not permission to use graceful watcher Stop."""
+    home,db,row,_ = intent
+    path = home.path/'jobs'/row['job_id']/'command.json'
+    command = json.loads(path.read_bytes())
+    if change == 'classification': command['kind'] = 'task'
+    else: command['seal']['stop_policy'] = 'wait'
+    raw = _json(command).encode('utf-8')
+    path.write_bytes(raw)
+    with dal.connection_scope(db.database) as connection:
+        connection.execute('UPDATE jobs SET kind=?,seal_json=?,command_digest=?,seal_digest=? WHERE job_id=?',
+            (command['kind'],_json(command['seal']),_digest(raw),
+             _digest(_json(command['seal']).encode('utf-8')),row['job_id']))
+    current = db.get(row['job_id'])
+    assert db._command_document(current,raw) == command  # reach the policy guard after digest validation
+    before = current,db.events(row['job_id'])
+    with pytest.raises(JobRefused,match='^INVALID_WATCHER_START_REQUEST$'):
+        request(intent)
     assert before == (db.get(row['job_id']),db.events(row['job_id']))
 
 
