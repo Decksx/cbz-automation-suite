@@ -70,6 +70,7 @@ def test_stalled_delivery_keeps_one_worker_and_native_polling(owner,monkeypatch,
             for _ in range(3): value.tick()
             assert value.io is operation and len(observed)>before
             assert not value.stop_delivered and value.version==version and not value.claim._closed
+            assert value.stop_attempted is True
             assert value.reason is None and not killed
             if native_failure: value._uncertain('injected native failure')
         finally:
@@ -89,6 +90,7 @@ def test_partial_publication_failure_becomes_sticky_uncertainty(owner,monkeypatc
         value.tick(); collect(value)
     assert value.reason.startswith('PERSISTENCE_FAILED:refresh:')
     assert not value.stop_delivered and value.stop_launch.stop_file.exists()
+    assert value.stop_attempted is True
     clock[0]=1.; value.tick(); collect(value)
     assert value.uncertain_saved and value.row['state']=='uncertain' and not value.claim._closed
     assert not killed
@@ -236,14 +238,10 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
             assert value.process.wait_root(30)==0
             value.pump.reader.join(30); value.pump.writer.join(30)
             assert not value.pump.reader.is_alive() and not value.pump.writer.is_alive()
+            until(value,lambda:value.published or value.reason is not None,timeout=60)
+            assert value.published and value.reason is None
+            running_snapshot=dict(value.row)  # adopted version before the finalize result is collected
         until(value,lambda:value.done,timeout=60)
-        if mode=='undelivered_exit':
-            assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
-            assert value.reason=='PERSISTENCE_FAILED:publish:JobRefused'
-            assert not value.stop_delivered
-            assert not (state.path/'jobs'/row['job_id']/'exit.json').exists()
-            assert not (state.path/'jobs'/row['job_id']/'stop.request').exists()
-            return  # requested=true, delivered=false remains unsupported in this slice
         if mode=='finalize_race':
             assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
             assert value.reason=='PERSISTENCE_FAILED:finalize:JobRefused'
@@ -255,14 +253,19 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
         assert value.row['state']=='succeeded' and value.reason is None
         assert value.stop_delivered is with_intent
         receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
-        assert receipt['version']==(2 if with_intent else 1)
-        assert receipt['stop']=={'requested':with_intent,'delivered':with_intent}
-        if with_intent:
+        requested=with_intent or mode=='undelivered_exit'
+        assert receipt['version']==(2 if requested else 1)
+        assert receipt['stop']=={'requested':requested,'delivered':with_intent}
+        if requested:
             assert receipt['kind']=='child_exit' and receipt['state_identity']==list(store.identity)
             assert receipt['stop_evidence']['intent_version']==running_snapshot['state_version']
+        if mode=='undelivered_exit':
+            assert receipt['stop_evidence']['publication_outcome']=='child_exited_before_dispatch'
+            assert all(receipt['stop_evidence'][key] is None for key in
+                       ('delivered_ms','delivery_event_seq','signal_sha256'))
         recovered,_=r.receipts.read_for_recovery(store,running_snapshot,spec.outcome_mapper)
         assert recovered==receipt  # bytes-only recovery validator, never native authority
-        if with_intent:
+        if requested:
             from comic_automation.web.jobs.store import _json
             receipt_path=state.path/'jobs'/row['job_id']/'exit.json'
             raw=receipt_path.read_bytes()
