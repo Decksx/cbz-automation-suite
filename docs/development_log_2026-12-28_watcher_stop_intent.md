@@ -1,5 +1,33 @@
 # Internal durable watcher Stop intent — 2026-12-28
 
+## Review follow-up — 2026-12-30
+
+Claude requested two test corrections at 52dce4b (review 8204497472).
+The state cases now pin admitted's WATCHER_PREBIRTH_STOP_NOT_READY and
+uncertain's NotStoppable type, NOT_STOPPABLE code and RECHECK_REQUIRED reason.
+The terminal case still requires an unchanged row. Two additional cases rewrite
+the temporary command and ledger consistently, including both digests, with
+either kind=task or a v3 stop_policy=wait. Each first proves _command_document
+accepts the bytes, then requires INVALID_WATCHER_START_REQUEST and no intent or
+event. These reach binding_for rather than failing an earlier digest check.
+
+Removing the uncertain branch now fails its exact-state case (1 failure).
+Removing binding_for now fails both digest-consistent cases (2 failures).
+These process-local controls do not rewrite runtime files. Fresh checks across
+intent, JobActions and JobStore: **156 passed in 36.97 seconds**, including the
+20 intent cases. Diff check passes. Runtime bytes are unchanged from 52dce4b.
+
+Claude's three surviving SQL controls (rowcount, the IS NULL condition and the
+UPDATE's version condition) are layered by admission exclusion and the complete
+row recheck in the same write transaction. They remain defense in depth, as
+accepted in that review. The helper remains unwired: runner refresh still fences
+on accepted intent, so exact-claim adoption must precede any public caller.
+
+The connector retry completed clean on old head 52dce4b after its initial usage
+limit failure. That result and the old green CI do not cover these test changes.
+Fresh exact-head peer review, both CI events and clean connector remain required.
+No desktop rollout before 260/285.
+
 ## Boundary and behavior
 
 The internal record_stop_intent helper records one attributed Stop request for a
