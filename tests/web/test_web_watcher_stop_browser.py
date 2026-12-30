@@ -169,6 +169,26 @@ def test_a_failed_check_mid_stop_keeps_checking(console, browser):
         page.context.close()
 
 
+def test_a_failed_job_read_mid_stop_stays_stopping_and_keeps_checking(console, browser):
+    """Codex's #314 repro: a 503 on the job read after clicking Stop must not
+    reset the card to Running or end the polling before the watcher stops."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(MINE), _reply(MINE), _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), _reply({"error": "JOB_ACTION_UNAVAILABLE", "message": "Busy."}, 503)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+        assert sum(c[1] == "/api/jobs/id" for c in calls) >= 3   # the failed read was retried
+    finally:
+        page.context.close()
+
+
 def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, browser):
     page, calls = _page(browser, console, {
         ("GET", "/api/watcher"): [_reply(dict(MINE, state="unverified", pid=None))],
