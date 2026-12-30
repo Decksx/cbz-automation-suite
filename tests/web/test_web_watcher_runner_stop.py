@@ -40,6 +40,44 @@ def collect(value):
     value._collect(value.clock())
 
 
+def require_running(value,timeout=60):
+    """Fail immediately on startup refusal, naming the persisted cause explicitly.
+
+    reason tracks sticky uncertainty; a successful terminal refusal stores its
+    exception in row.outcome and intentionally leaves reason unset. Select that
+    field directly so pytest cannot hide it inside an abbreviated row repr.
+    """
+    from test_web_runner import until
+    until(value,lambda:value.running_saved or value.reason is not None or value.terminal or value.done,
+          timeout=timeout)
+    if not value.running_saved or value.reason is not None:
+        outcome=None if value.row is None else value.row.get('outcome')
+        pytest.fail(f'Runner startup failed: phase={value.phase!r}; outcome={outcome!r}; reason={value.reason!r}',
+                    pytrace=False)
+
+
+def test_startup_refusal_reports_persisted_cause_without_polling(runner_fixture,monkeypatch):
+    """The recorder proves no child; refusal is terminal, not sticky uncertainty."""
+    _,spec,_,observer,store,start,_,_=runner_fixture
+    db=store(watcher_start_observer=observer(clock=lambda:0.))
+    row=db.admit({})
+    value=start(db,row,observer(clock=lambda:0.),registry=lambda _:spec)
+    assert value.terminal and value.phase=='refused' and value.reason is None
+    assert 'fixture recorder' in value.row['outcome']
+    def forbidden(): raise AssertionError('terminal refusal reached the polling watchdog')
+    with monkeypatch.context() as patch:
+        patch.setattr(value,'tick',forbidden)
+        with pytest.raises(pytest.fail.Exception,match='Runner startup failed:.*fixture recorder'):
+            require_running(value)
+
+
+def test_startup_uncertainty_reports_its_cause_without_polling():
+    value=SimpleNamespace(running_saved=False,reason='native observation failed',terminal=False,
+                          done=False,phase='uncertain',row=None)
+    with pytest.raises(pytest.fail.Exception,match='Runner startup failed:.*native observation failed'):
+        require_running(value)
+
+
 def test_tick_dispatches_real_delivery_and_adopts_only_after_worker_completion(owner):
     value,_,_,_=owner
     original=value.version
@@ -200,8 +238,10 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
                    lambda code:'succeeded' if code==0 else 'failed',
                    watcher_start=BINDING,watcher_stop=WatcherStopBinding(),stop_policy='watcher-graceful-v1')
     state=sd.open_state_dir(private_dir(tmp_path/'state'),environ={})
-    server_observer=w.WatcherObserver(operation=lambda *a,**k:stopped())
-    runner_observer=w.WatcherObserver(operation=lambda *a,**k:stopped())
+    # Receipt races do not measure observation freshness. Freeze only these
+    # fixture observers' logical clocks; native/log deadlines remain real.
+    server_observer=w.WatcherObserver(operation=lambda *a,**k:stopped(),clock=lambda:0.)
+    runner_observer=w.WatcherObserver(operation=lambda *a,**k:stopped(),clock=lambda:0.)
     value=None
     try:
         request=VerifiedRequest('watcher','fixture',spec.seal_document(),kind='service',
@@ -210,8 +250,7 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
         row=store.admit({})
         value=r.Runner.start(store,row['job_id'],row['nonce'],registry=lambda _:spec,
                              watcher_start_observer=runner_observer)
-        until(value,lambda:value.running_saved or value.reason is not None,timeout=60)
-        assert value.running_saved and value.reason is None
+        require_running(value)
         # Force an actual unchanged refresh while the child is held alive.
         value.next_refresh=0; value.tick()
         assert value.io is not None and value.io.kind=='refresh'
