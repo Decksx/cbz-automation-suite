@@ -222,6 +222,10 @@ def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, 
         note = page.locator("#watcher-stop-note")
         expect(note).to_contain_text("use Re-check to clear it")
         expect(page.locator("#watcher-stop")).to_be_hidden()
+        # The Jobs card loads after the watcher check; on a slow CI runner an
+        # early click lands before openJob exists and the list then overwrites
+        # the status (both events failed on afe501f). Wait for it first.
+        expect(page.locator("#jobs-status")).to_contain_text("jobs, newest first", timeout=WAIT_MS)
         note.get_by_role("button", name="Open job").click()
         expect(page.locator("#jobs-status")).to_contain_text("Showing watcher", timeout=WAIT_MS)
     finally:
