@@ -38,6 +38,13 @@
         <p id="watcher-notice" class="notice" role="alert" hidden></p>
         <p id="watcher-stop-error" class="notice" role="alert" hidden></p>
         <p id="watcher-stop-note" class="hint" role="status" hidden></p>
+        <p><button id="watcher-force" type="button" hidden>Force stop…</button></p>
+        <div id="watcher-force-confirm" class="notice" hidden>
+          <p>Force stop ends the watcher right away, even in the middle of moving a file, which can leave that file
+            half-written. Only use it if the watcher seems stuck.</p>
+          <button id="watcher-force-yes" type="button">Force stop now</button>
+          <button id="watcher-force-no" type="button">Keep waiting</button>
+        </div>
         <p id="watcher-history" class="hint" hidden></p>
         <dl id="watcher-facts" class="facts"></dl>
         <p class="hint">Start the watcher from Tools below. Stop appears here for a watcher this console started.</p>
