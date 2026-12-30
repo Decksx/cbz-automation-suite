@@ -30,12 +30,16 @@ def _reply(body, status=200):
     return {"status": status, "body": body}
 
 
-def _page(browser, session, script):
+HOLD = "HOLD"   # a reply placeholder: the request waits in *held* until a test fulfils it
+
+
+def _page(browser, session, script, held=None):
     """Open the console with each stubbed route answered from *script*.
 
     script maps (method, path suffix) to a list of replies, used in order; the
-    last one repeats, so a polling card keeps getting a stable answer. Returns
-    the page and the log of (method, suffix, request JSON) actually received."""
+    last one repeats, so a polling card keeps getting a stable answer. A HOLD
+    reply parks the route in *held* instead. Returns the page and the log of
+    (method, suffix, request JSON) actually received."""
     context = browser.new_context(viewport={"width": 1280, "height": 900})
     calls = []
 
@@ -48,6 +52,9 @@ def _page(browser, session, script):
             if not queue:
                 return route.continue_()
             reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            if reply == HOLD:
+                held.append(route)
+                return None
             return route.fulfill(status=reply["status"], content_type="application/json",
                                  headers={STATUS_MARK: "1"}, body=json.dumps(reply["body"]))
         return handle
@@ -265,6 +272,35 @@ def test_a_pending_job_that_turns_uncertain_reaches_recheck(console, browser):
         expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
         expect(page.locator("#watcher-stop-note")).to_contain_text("use Re-check to clear it", timeout=WAIT_MS)
         expect(page.locator("#watcher-state")).to_have_text("Can't confirm")
+    finally:
+        page.context.close()
+
+
+def test_a_stale_check_finishing_after_stop_cannot_undo_it(console, browser):
+    """Connector P2 on d2835fb: Check now, then Stop while that check's job read
+    is still out. The late read predates the stop; letting it overwrite the
+    pending job would drop the stop at the next unknown answer and end polling."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    held = []
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(MINE), _reply(UNAVAILABLE), _reply(UNAVAILABLE),
+                                  _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), HOLD, _detail(asked)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    }, held)
+    try:
+        _settled(page)
+        page.click("#watcher-refresh")
+        for _ in range(200):                       # the route handler runs asynchronously
+            if held:
+                break
+            page.wait_for_timeout(50)
+        assert held, "the Check now job read never arrived"
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        held[0].fulfill(status=200, content_type="application/json", headers={STATUS_MARK: "1"},
+                        body=json.dumps({"job": JOB, "events": [], "next_event": None}))
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
     finally:
         page.context.close()
 
