@@ -173,7 +173,7 @@ def test_nonrunning_wait_refresh_requires_recheck_even_without_intent(owner,monk
     assert not value.stop_launch.stop_file.exists()
 
 
-@pytest.mark.parametrize('mode',['no_intent','delivered','finalize_race'])
+@pytest.mark.parametrize('mode',['no_intent','delivered','finalize_race','undelivered_exit'])
 def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mode):
     """A disposable Python module stands in for the watcher; all native/log proof is real."""
     with_intent=mode=='delivered'
@@ -219,6 +219,9 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
             value.next_refresh=0; value.tick(); collect(value)
             assert value.stop_delivered is True and value.reason is None
         running_snapshot=dict(value.row)
+        if mode=='undelivered_exit':
+            from comic_automation.web.jobs.stop_intent import record_stop_intent
+            record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='undelivered fixture')
         if mode=='finalize_race':
             from comic_automation.web.jobs.stop_intent import record_stop_intent
             publish=r.receipts.publish
@@ -228,7 +231,19 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
                 return result
             monkeypatch.setattr(r.receipts,'publish',accepted_after_publication)
         (tmp_path/'release').touch()
+        if mode=='undelivered_exit':
+            # Natural exit and durable logs win before the runner next dispatches.
+            assert value.process.wait_root(30)==0
+            value.pump.reader.join(30); value.pump.writer.join(30)
+            assert not value.pump.reader.is_alive() and not value.pump.writer.is_alive()
         until(value,lambda:value.done,timeout=60)
+        if mode=='undelivered_exit':
+            assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
+            assert value.reason=='PERSISTENCE_FAILED:publish:JobRefused'
+            assert not value.stop_delivered
+            assert not (state.path/'jobs'/row['job_id']/'exit.json').exists()
+            assert not (state.path/'jobs'/row['job_id']/'stop.request').exists()
+            return  # requested=true, delivered=false remains unsupported in this slice
         if mode=='finalize_race':
             assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
             assert value.reason=='PERSISTENCE_FAILED:finalize:JobRefused'
