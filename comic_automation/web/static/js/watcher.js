@@ -1,7 +1,14 @@
-// Read-only watcher card (M6a display). It shows GET /api/watcher verbatim and
-// offers a manual "Check now". It has no Start/Stop and never infers liveness,
-// control authority or admission from owner, scan_ok or identity_key: the
+// Watcher card. It shows GET /api/watcher verbatim and offers a manual "Check
+// now". It never infers liveness from owner, scan_ok or identity_key: the
 // backend's state is the only verdict shown (DTO: comic #228, comment 7637006938).
+//
+// Stop (M6c, comic #297; David's go-ahead in hive #9047) is offered only for a
+// watcher this console started. It asks the watcher to stop gracefully through
+// POST /api/watcher/stop: the watcher finishes its current file and exits, and
+// the card shows Stopping until a later check reads Stopped. Stopping comes
+// from the job row's stop_requested_ms, so it survives a page reload. A job the
+// console couldn't confirm ("uncertain") is cleared from the job's own Re-check
+// button, which verifies the old watcher has really exited first.
 import { api } from "./api.js";
 import { h } from "./h.js";
 
@@ -22,6 +29,11 @@ const OWNERS = {
 const SOURCES = { watch_root: "watch folder", mutex: "instance lock", cim: "process list" };
 const KEYS = ["state", "owner", "pid", "job_id", "display_command", "identity_key", "scan_ok",
   "observed_at", "observed_via", "cached", "age_ms", "reason"];
+
+// Shown on the pill for the console's own job; not part of the DTO above.
+const STOPPING = ["Stopping", "warn"];
+const STOP_POLL_MS = 3000;     // re-check cadence while a stop is pending
+const SLOW_STOP_MS = 60_000;   // after this, say plainly that it's taking a while
 
 const isNullOr = (value, test) => value === null || test(value);
 const isString = (value) => typeof value === "string";
@@ -65,19 +77,92 @@ function facts(data) {
 }
 
 function showState(state) {
-  const [label, tone] = STATES[state];
+  const [label, tone] = state === "stopping" ? STOPPING : STATES[state];
   const pill = $("watcher-state");
   pill.textContent = label;
   pill.className = tone ? `pill ${tone}` : "pill";
 }
 
-export function startWatcher({ announce } = {}) {
+// The console's own job behind a console-owned watcher, or null. A failed read
+// only hides Stop; it never changes the watcher verdict.
+async function consoleJob(data) {
+  if (data.owner !== "console" || data.job_id === null) return null;
+  try {
+    return (await api("GET", `/api/jobs/${encodeURIComponent(data.job_id)}`)).job ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function stopMessage(err) {
+  if (err.code === "STALE") return "The watcher's status changed while you clicked. Check again, then retry.";
+  if (err.status === 409) return `This watcher can't be stopped from the console: ${err.message}`;
+  return `Couldn't ask the watcher to stop: ${err.message || "the request failed."}`;
+}
+
+export function startWatcher({ announce, openJob } = {}) {
   const card = $("watcher");
   const button = $("watcher-refresh");
   const status = $("watcher-status");
   const notice = $("watcher-notice");
+  const stopButton = $("watcher-stop");
+  const stopNote = $("watcher-stop-note");
+  const stopError = $("watcher-stop-error");
   let lastGood = null;   // the last valid answer, shown only as labelled history
   let sequence = 0;      // fences a late answer from an earlier click
+  let job = null;        // the console's own watcher job, when there is one
+  let stopBusy = false;
+  let poll = null;
+  let stopping = false;  // a stop is pending, so the card keeps re-checking
+
+  // Decide what the Stop area shows from one consistent pair of answers.
+  function showStop(data) {
+    clearTimeout(poll); poll = null;
+    stopButton.hidden = true;
+    stopNote.hidden = true;
+    stopNote.replaceChildren();
+    stopping = data !== null && job !== null && job.state === "running"
+      && job.stop_requested_ms != null && data.state !== "stopped";
+    if (data === null || job === null) return;
+    if (stopping) {
+      showState("stopping");
+      stopNote.append(`Asked the watcher to stop at ${new Date(job.stop_requested_ms).toLocaleTimeString()}. `
+        + "It finishes the file it's working on, then exits.");
+      if (Date.now() - job.stop_requested_ms >= SLOW_STOP_MS) {
+        stopNote.append(" This is taking longer than usual. A big file can take a while, and it's safe to keep waiting.");
+      }
+      stopNote.hidden = false;
+      poll = setTimeout(refresh, STOP_POLL_MS);
+    } else if (job.state === "uncertain") {
+      showState("unverified");
+      const open = h("button", { type: "button" }, "Open job");
+      open.addEventListener("click", () => openJob?.(job.job_id));
+      stopNote.append("The console couldn't confirm how the watcher ended. Open the job and use Re-check to clear it. ", open);
+      stopNote.hidden = false;
+    } else if (data.state === "running" && job.state === "running") {
+      stopButton.hidden = false;
+      stopButton.disabled = stopBusy;
+    }
+  }
+
+  async function stop() {
+    if (stopBusy || job === null) return;
+    stopBusy = true;
+    stopButton.disabled = true;
+    stopError.hidden = true;
+    try {
+      const reply = await api("POST", "/api/watcher/stop",
+        { job_id: job.job_id, nonce: job.nonce, state_version: job.state_version });
+      job = reply.job ?? job;
+      announce?.("Asked the watcher to stop");
+    } catch (err) {
+      stopError.textContent = stopMessage(err);
+      stopError.hidden = false;
+    } finally {
+      stopBusy = false;
+      await refresh();
+    }
+  }
 
   async function refresh() {
     const mine = ++sequence;
@@ -91,6 +176,7 @@ export function startWatcher({ announce } = {}) {
     try {
       data = await api("GET", "/api/watcher");
       if (!validWatcher(data)) failure = "The server's answer wasn't understood.";
+      else job = await consoleJob(data);
     } catch (err) {
       failure = err.message || "The request failed.";
     }
@@ -102,6 +188,7 @@ export function startWatcher({ announce } = {}) {
       $("watcher-facts").replaceChildren(...facts(data));
       $("watcher-history").hidden = true;
       status.textContent = data.cached ? "Showing a recent check (reused, under 5 s old)." : "Checked just now.";
+      showStop(data);
       announce?.(`Watcher: ${STATES[data.state][0]}`);
     } else {
       // A failed check never leaves an earlier verdict looking current.
@@ -115,6 +202,11 @@ export function startWatcher({ announce } = {}) {
         history.textContent = `Earlier check (${when(lastGood.observed_at)}), may be out of date: `
           + `${STATES[lastGood.state][0]}.`;
       }
+      const wasStopping = stopping;
+      job = null;
+      showStop(null);
+      // One failed check mid-stop shouldn't leave the card stuck; keep checking.
+      if (wasStopping) { stopping = true; poll = setTimeout(refresh, STOP_POLL_MS); }
       status.textContent = "Status unknown.";
       announce?.("Watcher status unknown");
     }
@@ -123,5 +215,6 @@ export function startWatcher({ announce } = {}) {
   }
 
   button.addEventListener("click", refresh);
+  stopButton.addEventListener("click", stop);
   return refresh();
 }
