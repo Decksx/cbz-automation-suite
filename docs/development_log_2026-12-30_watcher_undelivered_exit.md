@@ -1,5 +1,31 @@
 # Born child exits before Stop dispatch — 2026-12-30
 
+## Review follow-up
+
+Claude's review at 7daf3a1 caught 16/19 controls. New intent-query fault cases
+return missing, wrong-time or wrong-details evidence while delegating all other
+connection operations, including writes. Each requires
+STOP_UNDELIVERED_INTENT_REQUIRED and confirms no operator_stop_not_delivered
+event was written. Bypassing the intent guard fails all three cases; a later
+receipt refusal cannot mask that early evidence-write boundary.
+
+A privacy witness passes the entry/adoption checks, then refuses the selected
+job check only after native proof completes. It requires that refusal and no
+new outcome event. Removing the recheck fails one case. Patches are restored
+before claim cleanup. Native proof is explicitly isolated in these guard tests;
+the real contained-child proof remains covered separately.
+
+The no-delivery timing witness records intent at 1000, outcome at 1100 and tries
+to construct a receipt ending at 1050. It requires EXIT_RECEIPT_PREDATES_STOP:
+ending after intent alone is insufficient. Replacing the outcome-time check
+with request time fails one case. No receipt file is created by this constructor
+test. These controls never rewrite runtime files.
+
+Fresh focused run: **55 passed in 25.31 seconds**. Runtime bytes are identical
+to 7daf3a1 and diff check passes; no full local suite was rerun. The earlier
+46 native/53 legacy receipt results remain attributed to that unchanged runtime.
+Fresh exact-head review, both CI events and clean connector remain required.
+
 This slice implements the requested=true/delivered=false child_exit branch when
 the same retained runner positively knows no publication was attempted and the
 born child and durable logs have finished. It does not infer that outcome from
