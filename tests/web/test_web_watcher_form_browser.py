@@ -122,6 +122,9 @@ def test_the_default_form_sends_tks_default_command(watcher_page):
     # (M6b start contract, "Owners and delivery order").
     expect(page.locator("#tool-stop")).to_contain_text(
         "Closing the console doesn't stop it either, including with the Stop CBZ Console desktop shortcut.")
+    # The watcher has its own Stop button now, so the generic "can't be stopped"
+    # prefix other writing tools get would contradict the schema's own text.
+    expect(page.locator("#tool-stop")).not_to_contain_text("Once it starts, this run can't be stopped")
 
 
 def test_switched_off_settings_are_hidden_and_never_sent(watcher_page):

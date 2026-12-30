@@ -87,9 +87,12 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     const folder = typeof response.watch_folder === "string" ? response.watch_folder : "";
     $("tool-watch-folder").textContent = folder;
     $("tool-watch-folder-row").hidden = folder === "";
-    $("tool-stop").textContent = writes
-      ? `Once it starts, this run can't be stopped from the console. ${response.stop?.reason ?? ""}`.trim()
-      : "A dry run reports what it would change and changes nothing.";
+    // The watcher can be stopped from its card (#314/#315), so its preview shows
+    // only the schema's own stop text; other writing tools still can't be.
+    const reason = response.stop?.reason ?? "";
+    $("tool-stop").textContent = !writes ? "A dry run reports what it would change and changes nothing."
+      : toolId === "watcher" ? reason
+      : `Once it starts, this run can't be stopped from the console. ${reason}`.trim();
     // Nothing to confirm when Run can't be offered at all.
     $("tool-confirm-row").hidden = !writes || !canRun;   // unchecked by discardPreview: confirmation never carries over
     $("tool-preview-panel").hidden = false;

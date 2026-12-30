@@ -90,8 +90,9 @@ def test_a_running_answer_is_shown_verbatim_with_no_controls(console, browser):
         expect(facts).to_contain_text("4242")
         expect(facts).to_contain_text("watch folder, instance lock, process list")
         expect(facts).not_to_contain_text("CBZWatcher")      # the mutex key is not displayed
-        # Read-only: the only control on the card is the manual check.
-        assert page.locator("#watcher button").count() == 1
+        # A watcher started outside the console gets no Stop: the only visible
+        # control is the manual check (Stop is covered in test_web_watcher_stop_browser).
+        assert page.locator("#watcher button:visible").count() == 1
         assert calls == ["GET"]
     finally:
         page.context.close()
