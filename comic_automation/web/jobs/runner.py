@@ -63,6 +63,13 @@ class _IO:
         self.thread.start()
 
 
+@dataclass(frozen=True)
+class _WatcherRefresh:
+    """Owned worker result; delivery is established only after its commit returns."""
+    row: dict
+    delivered: bool
+
+
 class Runner:
     """Live claimed ownership; call tick repeatedly or run in a dedicated host.
 
@@ -80,6 +87,8 @@ class Runner:
         self.running_saved = self.uncertain_saved = self.published = self.terminal = False
         self.cancelled = False
         self.watcher_start_observer = None
+        self.stop_launch = None
+        self.stop_delivered = False
         self.next_refresh = 0
         self.hold_after = 0
 
@@ -129,6 +138,7 @@ class Runner:
                             home=store.path, identity=store.identity,
                             job_id=claim.job_id, nonce=claim.nonce))
                     arguments = prepared.arguments
+                    owner.stop_launch = prepared
                 proof = watcher_gate.fresh_proof(owner.watcher_start_observer, owner.spec.watcher_start)
                 if prepared is None:
                     store.check_before_create(claim, owner.version)
@@ -188,6 +198,27 @@ class Runner:
         return self.store.hold_uncertain(self.claim.job_id, self.claim.nonce, row["state_version"],
             actor=f"runner:{self.claim.runner.pid}:{self.claim.runner.created_at}", reason=self.reason)
 
+    def _refresh(self):
+        """Read/adopt/deliver in the single retained worker, never the native tick.
+
+        V3 refresh accepts only an unchanged authenticated snapshot or the exact
+        intent transition. Every other generation/state change still fences us.
+        Pre-birth intent and mark_running races retain their existing uncertainty
+        behavior until receipt protocol v2 can prove those separate outcomes.
+        """
+        current = self.store.get(self.claim.job_id)
+        if self.spec is None or self.spec.watcher_stop is None:
+            return current
+        if current != self.row:
+            from .stop_delivery import deliver_stop_intent
+            return _WatcherRefresh(deliver_stop_intent(self.store,self.claim,self.row,self.stop_launch),True)
+        from ...database import dal
+        with self.store._home(job_id=self.claim.job_id), dal.connection_scope(self.store.database,readonly=True) as db:
+            final = dict(self.store._claimed_row(db,self.claim,self.version,'running'))
+        if final != current:
+            raise JobRefused('STOP_REFRESH_FENCED')
+        return _WatcherRefresh(final,self.stop_delivered)
+
     def _collect(self, now):
         op = self.io
         if op is None:
@@ -214,7 +245,11 @@ class Runner:
         elif op.kind == "release":
             self.done = True
         else:
-            self.row = op.value
+            if op.kind == 'refresh' and isinstance(op.value,_WatcherRefresh):
+                self.stop_delivered = op.value.delivered
+                self.row = op.value.row
+            else:
+                self.row = op.value
             self.version = self.row["state_version"]
             if op.kind == "running":
                 self.running_saved = True
@@ -224,7 +259,8 @@ class Runner:
                 self.terminal = True
                 self.phase = self.row["state"]
             elif op.kind == "refresh":
-                if self.row["state"] != "running" or self.row["stop_requested_ms"] is not None:
+                if (self.row["state"] != "running" or
+                        self.row["stop_requested_ms"] is not None and not self.stop_delivered):
                     # A request is not an accepted interruption gate. Wait policy
                     # never terminates a live writing root, including on log loss.
                     self._uncertain("STOP_OR_STATE_RECHECK_REQUIRED")
@@ -247,6 +283,11 @@ class Runner:
             return False
         if active != 0:
             if now - self.root_exit >= self.limits.descendants and self.terminate_at is None:
+                if self.spec is not None and self.spec.watcher_stop is not None:
+                    # Graceful policy never escalates to killing descendants.
+                    # Continue native supervision and retain ownership to zero.
+                    self._uncertain('WATCHER_DESCENDANTS_REQUIRE_RECHECK')
+                    return False
                 self.terminate_at = now
                 try:
                     self.process.terminate()
@@ -312,6 +353,11 @@ class Runner:
                 self.claim.close()
             self._dispatch("release", release)
         elif settled and self.running_saved and self.reason is None:
+            if self.stop_delivered:
+                # Protocol v1 cannot represent requested/delivered provenance.
+                # Do not publish a false normal receipt while v2 is unfinished.
+                self._uncertain('STOP_RECEIPT_PROTOCOL_REQUIRED')
+                return
             if not self.published:
                 self.phase = "publishing"
                 self._dispatch("publish", lambda: receipts.publish(self.store, self.claim, self.version,
@@ -321,7 +367,7 @@ class Runner:
                 self._dispatch("finalize", lambda: self.store.finalize(self.claim, self.version,
                     self.process, self.pump, outcome_mapper=self.spec.outcome_mapper))
         elif self.running_saved and self.reason is None and now >= self.next_refresh:
-            self._dispatch("refresh", lambda: self.store.get(self.claim.job_id))
+            self._dispatch("refresh", self._refresh)
 
     def run(self):
         """Keep the dedicated runner alive until every owned resource settles."""
