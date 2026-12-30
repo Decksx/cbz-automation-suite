@@ -90,6 +90,7 @@ def test_birth_binding_cannot_be_substituted(delivery,change):
         **({'stop_file':prepared.stop_file.with_name('other')} if change == 'path' else {'job_identity':(1,1)})))
     with pytest.raises(JobRefused): deliver_stop_intent(db,claim,previous,changed)
     assert not prepared.stop_file.exists()
+    assert not (prepared.stop_file.parent/('stop.request.'+claim.nonce+'.tmp')).exists()
 
 
 def test_unattributed_existing_file_is_never_replaced_or_claimed(delivery):
@@ -114,7 +115,7 @@ def test_failed_event_after_rename_leaves_uncertainty_not_false_delivery(deliver
     def failed(*args): raise OSError('delivery record failed')
     with monkeypatch.context() as patch:
         patch.setattr(db,'_event',failed)
-        with pytest.raises(OSError): call(delivery)
+        with pytest.raises(JobRefused,match='^STOP_DELIVERY_UNAVAILABLE$'): call(delivery)
     assert prepared.stop_file.exists() and not claim._closed
     assert all(e['event'] != 'operator_stop_delivered' for e in db.events(claim.job_id))
     with pytest.raises(JobRefused,match='^STOP_DELIVERY_UNATTRIBUTED_FILE$'): call(delivery)
@@ -145,3 +146,82 @@ def test_repeat_requires_unchanged_delivery_evidence(delivery):
     _,_,_,prepared = delivery
     call(delivery); prepared.stop_file.write_bytes(b'changed')
     with pytest.raises(JobRefused,match='^STOP_DELIVERY_EVIDENCE_CHANGED$'): call(delivery)
+
+
+def test_row_change_between_adoption_and_delivery_refuses_before_signal_io(delivery,monkeypatch):
+    from comic_automation.web.jobs import stop_delivery as module
+    db,claim,_,prepared=delivery; original=module.adopt_stop_intent
+    def moved(*args):
+        row=original(*args)  # the adoption home lock has now been released
+        with dal.connection_scope(db.database) as connection:
+            connection.execute("UPDATE jobs SET outcome='changed' WHERE job_id=?",(claim.job_id,))
+        return row
+    monkeypatch.setattr(module,'adopt_stop_intent',moved)
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_FENCED$'): call(delivery)
+    assert not prepared.stop_file.exists()
+    assert not (prepared.stop_file.parent/('stop.request.'+claim.nonce+'.tmp')).exists()
+    assert all(e['event']!='operator_stop_delivered' for e in db.events(claim.job_id))
+
+
+def test_directory_change_after_fsync_refuses_before_rename(delivery,monkeypatch):
+    from comic_automation.web.jobs import stop_delivery as module
+    db,claim,_,prepared=delivery; fsync=module.os.fsync; directory=module._directory; changed=[]
+    def flushed(fd):
+        fsync(fd); changed.append(True)
+    def identity(path): return (1,1) if changed else directory(path)
+    monkeypatch.setattr(module.os,'fsync',flushed)
+    monkeypatch.setattr(module,'_directory',identity)
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_DIRECTORY_CHANGED$'): call(delivery)
+    assert not prepared.stop_file.exists()  # a later readback refusal is too late
+    assert all(e['event']!='operator_stop_delivered' for e in db.events(claim.job_id))
+
+
+def test_changed_bytes_after_rename_cannot_record_delivery(delivery,monkeypatch):
+    from comic_automation.web.jobs import stop_delivery as module
+    db,claim,_,prepared=delivery; rename=module.os.rename
+    def replaced(*args):
+        rename(*args); prepared.stop_file.write_bytes(b'changed after rename')
+    monkeypatch.setattr(module.os,'rename',replaced)
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_EVIDENCE_CHANGED$'): call(delivery)
+    assert all(e['event']!='operator_stop_delivered' for e in db.events(claim.job_id))
+
+
+def test_repeat_requires_matching_delivery_event_hash(delivery,monkeypatch):
+    db,_,_,_=delivery; event=db._event
+    def wrong_hash(connection,row,name,actor,now,details):
+        event(connection,row,name,actor,now,{'signal_sha256':'0'*64})
+    with monkeypatch.context() as patch:
+        patch.setattr(db,'_event',wrong_hash)
+        call(delivery)  # create the wrong event once; never rewrite append-only history
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_EVIDENCE_CHANGED$'): call(delivery)
+
+
+def test_claimed_row_with_a_positive_child_is_still_not_running(intent):
+    home,db,previous,claim=intent
+    with dal.connection_scope(db.database) as connection:
+        connection.execute('UPDATE jobs SET child_pid=111 WHERE job_id=?',(claim.job_id,))
+    previous=db.get(claim.job_id); request(intent,previous)
+    job=home.path/'jobs'/claim.job_id; info=job.stat()
+    prepared=StopLaunch((),job/'stop.request',(info.st_dev,info.st_ino))
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_RUNNING_CHILD_REQUIRED$'):
+        deliver_stop_intent(db,claim,previous,prepared)
+    assert not prepared.stop_file.exists()
+
+
+def test_leftover_temporary_file_is_preserved_with_a_fixed_io_refusal(delivery):
+    _,claim,_,prepared=delivery
+    temporary=prepared.stop_file.parent/('stop.request.'+claim.nonce+'.tmp')
+    temporary.write_bytes(b'leftover')
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_UNAVAILABLE$'): call(delivery)
+    assert temporary.read_bytes()==b'leftover' and not prepared.stop_file.exists()
+    assert not claim._closed
+
+
+def test_fsync_error_is_unavailable_without_false_delivery(delivery,monkeypatch):
+    from comic_automation.web.jobs import stop_delivery as module
+    db,claim,_,prepared=delivery
+    def failed(*args): raise OSError('fsync failed')
+    monkeypatch.setattr(module.os,'fsync',failed)
+    with pytest.raises(JobRefused,match='^STOP_DELIVERY_UNAVAILABLE$'): call(delivery)
+    assert not prepared.stop_file.exists() and not claim._closed
+    assert all(e['event']!='operator_stop_delivered' for e in db.events(claim.job_id))
