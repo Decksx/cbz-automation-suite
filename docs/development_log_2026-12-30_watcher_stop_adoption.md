@@ -1,5 +1,28 @@
 # Exact-claim Stop-intent adoption primitive — 2026-12-30
 
+## Review follow-up
+
+Claude's review of 0a60bfe caught 13/15 controls and requested witnesses for two
+input guards. A new test copies every live claim field into SimpleNamespace and
+requires LIVE_MATCHING_CLAIM_REQUIRED before any home inspection. Its home-I/O
+tripwire matters: the later store claim check also rejects the copied object,
+so merely asserting the exception after real I/O would not pin the early guard.
+The previous-snapshot cases now include versions 0 and 2**63-1, both requiring
+STOP_ADOPTION_FENCED rather than a later store refusal.
+
+Removing the claim type check fails the new tripwire case (1 failure). Removing
+the previous-version range check fails both endpoint cases (2 failures). The
+unchanged implementation still rejects those inputs later; these witnesses pin
+input order and fixed diagnostics, not a claim that later checks are absent.
+Fresh adoption-file run: **30 passed in 11.15 seconds**. Diff check passes.
+Runtime bytes remain identical to 0a60bfe; no full local suite was rerun.
+
+The event-binding suggestion is retained for runner delivery: consider validating
+the operator_stop_requested event alongside the adopted generation before signal
+publication. This primitive still validates the row delta only and stays unwired.
+Fresh exact-head peer review, both CI events and clean connector are required
+for the test/evidence follow-up; prior-head checks are not backfilled.
+
 adopt_stop_intent validates one narrowly defined transition from the trusted
 runner's complete pre-intent row to its next generation. It requires the same
 claimed/running state and exactly one version increment. Only stop_requested_ms
