@@ -1,4 +1,4 @@
-"""Unselected v3 reconstruction and pre-birth runner integration on temp state."""
+"""V3 reconstruction and pre-birth runner integration on temporary state."""
 from dataclasses import replace
 import os
 import threading
@@ -22,13 +22,16 @@ def saved(spec):
                 effects=['service'], seal=spec.seal_document())
 
 
-def test_real_registry_reconstructs_v3_but_preview_remains_v2(registry_fixture):
+def test_real_registry_builds_v3_and_keeps_old_v2_reconstruction(registry_fixture):
     reg, obs, *_ = registry_fixture
     original = reg.prepare_watcher({},obs).spec
     v3 = graceful(original); command = saved(v3)
     assert reg.reconstruct_watcher(command,obs).seal_document() == command['seal']
     assert reg.prepare_watcher({},obs).spec.seal_document() == original.seal_document()
-    assert original.seal_document()['version'] == 2
+    assert original.seal_document()['version'] == 3
+    old=replace(original,watcher_stop=None,stop_policy='wait')
+    assert old.seal_document()['version']==2
+    assert reg.reconstruct_watcher(saved(old),obs).seal_document()==old.seal_document()
 
 
 @pytest.mark.parametrize('mode',['missing','bad-path','policy','downgrade'])
