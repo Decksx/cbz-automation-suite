@@ -71,8 +71,9 @@ def test_startup_refusal_reports_persisted_cause_without_polling(runner_fixture,
             require_running(value)
 
 
-def test_startup_uncertainty_reports_its_cause_without_polling():
-    value=SimpleNamespace(running_saved=False,reason='native observation failed',terminal=False,
+@pytest.mark.parametrize('running_saved',[False,True])
+def test_startup_uncertainty_reports_its_cause_without_polling(running_saved):
+    value=SimpleNamespace(running_saved=running_saved,reason='native observation failed',terminal=False,
                           done=False,phase='uncertain',row=None)
     with pytest.raises(pytest.fail.Exception,match='Runner startup failed:.*native observation failed'):
         require_running(value)
