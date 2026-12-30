@@ -1,5 +1,34 @@
 # Owned-worker Stop publication operation — 2026-12-30
 
+## Publication-boundary review follow-up
+
+Claude's review of cd0929f caught 11/17 controls. All six survivors now have
+witnesses. The adoption wrapper moves the row after its home lock is released,
+and delivery must refuse before either temporary or final signal creation. The
+initial identity witness now also requires no temporary file. A simulated
+directory change after fsync must refuse before rename; a later refusal is too
+late. A rename wrapper corrupts the final bytes before readback and must prevent
+the delivery event. A deliberately wrong-hash event is inserted at creation
+(append-only history is never edited); repeat must reject it with unchanged
+signal bytes. A claimed row with a positive child also pins the state check
+independently of the child-PID check. That is a defensive inconsistent-row case,
+not a claim that normal mark_running commits half its transition.
+
+Removing each of those six checks gives one failing witness. A seventh control
+removes the OSError mapping and gives two failures. Publication now maps OSError,
+including a pre-existing exclusive temporary path and event-write OSError after
+rename, to STOP_DELIVERY_UNAVAILABLE. The public wrapper documents that this
+code says nothing about whether publication already happened. It is not a
+safe-to-retry or definitely-not-delivered result. Existing temporary/final files
+are preserved, with no deletion, overwrite, repair or false delivery event.
+
+Fresh delivery/adoption/intent checks: **71 passed in 25.27 seconds**, including
+21 publication cases. Diff check passes; no full local suite. This follow-up
+changes only error classification in runtime; signal/adoption ordering remains
+as reviewed. Fresh exact-head peer review, both CI events and clean connector
+are required. Runner dispatch, receipt protocol v2 and partial-state recovery
+remain pending; the helper is still unwired.
+
 This unit supplies the publication operation for subsequent runner integration.
 It remains unwired: runner transition races and receipt protocol v2 must be
 handled before public Stop or production v3 selection. It is not a claim that
