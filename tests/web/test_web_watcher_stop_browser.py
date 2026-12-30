@@ -60,6 +60,7 @@ def _page(browser, session, script, held=None):
         return handle
     context.route("**/api/watcher", handler("/api/watcher"))
     context.route("**/api/watcher/stop", handler("/api/watcher/stop"))
+    context.route("**/api/watcher/force-stop", handler("/api/watcher/force-stop"))
     context.route(f"**/api/jobs/{JOB_ID}", handler("/api/jobs/id"))
     page = context.new_page()
     page.goto(_login_url(session))
@@ -337,6 +338,108 @@ def test_only_a_console_owner_reads_the_job_even_when_a_job_id_is_reported(conso
         expect(page.locator("#watcher-state")).to_have_text("Running")
         expect(page.locator("#watcher-stop")).to_be_hidden()
         assert all(c[1] == "/api/watcher" for c in calls)
+    finally:
+        page.context.close()
+
+
+def _slow_stop():
+    """A job whose graceful stop was asked two minutes ago, past SLOW_STOP_MS."""
+    return dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000) - 120_000)
+
+
+def test_force_stop_is_not_offered_during_the_first_minute(console, browser):
+    """A fresh graceful stop just waits; Force stop is no shortcut around it."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE)],
+        ("GET", "/api/jobs/id"): [_detail(asked)],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Stopping")
+        page.wait_for_timeout(4000)                 # at least one poll later
+        expect(page.locator("#watcher-force")).to_be_hidden()
+        expect(page.locator("#watcher-force-confirm")).to_be_hidden()
+    finally:
+        page.context.close()
+
+
+def test_force_stop_needs_a_confirm_and_ends_as_force_stopped(console, browser):
+    """The whole forced path (Codex's API shape, hive #9154): the button after a
+    minute, a warning that Keep waiting backs out of, the POST with the job's
+    identity, then Force stopped once the watcher is gone."""
+    slow = _slow_stop()
+    forced = dict(slow, state_version=6)
+    ended = dict(forced, state="failed", state_version=7, outcome="force_stopped", exit_code=1)
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE)],
+        ("GET", "/api/jobs/id"): [_detail(slow)],
+        ("POST", "/api/watcher/force-stop"): [_reply({"job": forced}, 202)],
+    })
+    try:
+        _settled(page)
+        force = page.locator("#watcher-force")
+        confirm = page.locator("#watcher-force-confirm")
+        expect(force).to_be_visible()
+        force.click()
+        expect(confirm).to_be_visible()
+        expect(confirm).to_contain_text("half-written")
+        expect(force).to_be_hidden()
+        page.wait_for_timeout(4000)                 # the warning survives a poll
+        expect(confirm).to_be_visible()
+        page.click("#watcher-force-no")
+        expect(confirm).to_be_hidden()
+        expect(force).to_be_visible()
+        assert not [c for c in calls if c[0] == "POST"]
+        force.click()
+        page.click("#watcher-force-yes")
+        expect(page.locator("#watcher-stop-note")).to_contain_text("Force stop requested", timeout=WAIT_MS)
+        expect(force).to_be_hidden()
+        expect(confirm).to_be_hidden()
+        posts = [c for c in calls if c[0] == "POST"]
+        assert posts == [("POST", "/api/watcher/force-stop",
+                          {"job_id": JOB_ID, "nonce": JOB["nonce"], "state_version": 5})]
+        # The runner ends the job; the watcher reads Stopped on a later poll.
+        page.context.unroute("**/api/watcher")
+        page.context.unroute(f"**/api/jobs/{JOB_ID}")
+        page.context.route("**/api/watcher", lambda r: r.fulfill(
+            status=200, content_type="application/json", headers={STATUS_MARK: "1"},
+            body=json.dumps(dict(STOPPED))))
+        page.context.route(f"**/api/jobs/{JOB_ID}", lambda r: r.fulfill(
+            status=200, content_type="application/json", headers={STATUS_MARK: "1"},
+            body=json.dumps({"job": ended, "events": [], "next_event": None})))
+        expect(page.locator("#watcher-state")).to_have_text("Force stopped", timeout=WAIT_MS)
+        note = page.locator("#watcher-stop-note")
+        expect(note).to_contain_text("may be half-finished")
+        expect(note.get_by_role("button", name="Open job")).to_be_visible()
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("error,status,text", [
+    ({"error": "NOT_STOPPABLE", "message": "NOT_STOPPABLE"}, 409,
+     "can't be force stopped from the console: it isn't in a state that can be stopped right now."),
+    ({"error": "STALE", "message": "Version moved."}, 409, "status changed while you clicked"),
+    ({"error": "INTERNAL", "message": "Disk unhappy."}, 500, "Couldn't ask the watcher to force stop: Disk unhappy."),
+])
+def test_a_refused_force_stop_says_why_and_offers_it_again(console, browser, error, status, text):
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE)],
+        ("GET", "/api/jobs/id"): [_detail(_slow_stop())],
+        ("POST", "/api/watcher/force-stop"): [_reply(error, status)],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-force")
+        page.click("#watcher-force-yes")
+        expect(page.locator("#watcher-stop-error")).to_contain_text(text, timeout=WAIT_MS)
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Stopping")
+        expect(page.locator("#watcher-stop-note")).not_to_contain_text("Force stop requested")
+        expect(page.locator("#watcher-force")).to_be_visible()
+        expect(page.locator("#watcher-force")).to_be_enabled()
+        expect(page.locator("#watcher-force-confirm")).to_be_hidden()
     finally:
         page.context.close()
 
