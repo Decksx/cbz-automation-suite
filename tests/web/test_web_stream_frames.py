@@ -12,7 +12,7 @@ def payload():
     row = dict(job_id="0" + "A" * 25, nonce="b" * 32, admission_seq=2**53 + 1,
                state_version=2**53 + 2, tool_id="fixture", kind="task", readonly=1,
                dry_run=1, state="running", admitted_ms=1000, updated_ms=1001,
-               exit_code=None, outcome=None, command="PRIVATE-COMMAND")
+               exit_code=None, outcome=None, stop_requested_ms=None, command="PRIVATE-COMMAND")
     page = dict(cursor="0", next_cursor="5", proven_offset="5", eof=False, log_status="live",
                 records=[dict(type="line", **{"from": "0", "to": "5"}, text="a\nid:",
                               continued=False, fragment=False, secret="PRIVATE-RECORD")],
@@ -58,6 +58,17 @@ def test_gap_precedes_bytes_and_only_source_frames_have_ids(payload):
     assert all(b"\nid:" not in frame for frame in packet.frames[2:])
     assert b"PRIVATE" not in b"".join(packet.frames)
     assert b"id:" not in frames.HEARTBEAT and frames.HEARTBEAT.endswith(b"\n\n")
+
+
+@pytest.mark.parametrize('requested',[None,1001])
+def test_stop_request_time_reaches_stream_state_and_polling(payload,requested):
+    """The Jobs UI receives the same Stop status over SSE and its fallback."""
+    page,obs,row=payload
+    row['stop_requested_ms']=requested
+    packet=frames.encode_page(page,obs,row)
+    assert packet.frames[1].startswith(b'event: state\n')
+    assert decoded(packet)[1]['stop_requested_ms']==requested
+    assert frames.polling_page(page,obs,row)['state']['stop_requested_ms']==requested
 
 
 @pytest.mark.parametrize("change", [
