@@ -94,9 +94,18 @@ async function consoleJob(data) {
   }
 }
 
+// The stop route returns bare codes as its message (comic #313), so the ones
+// David can actually hit get a plain sentence; anything else shows its code.
+const STOP_REFUSALS = {
+  WATCHER_GRACEFUL_STOP_REQUIRED: "it was started before graceful Stop was switched on. Watchers started after that can be stopped here.",
+  NOT_STOPPABLE: "it isn't in a state that can be stopped right now.",
+};
+
 function stopMessage(err) {
   if (err.code === "STALE") return "The watcher's status changed while you clicked. Check again, then retry.";
-  if (err.status === 409) return `This watcher can't be stopped from the console: ${err.message}`;
+  if (err.status === 409) {
+    return `This watcher can't be stopped from the console: ${STOP_REFUSALS[err.code] ?? err.message}`;
+  }
   return `Couldn't ask the watcher to stop: ${err.message || "the request failed."}`;
 }
 
