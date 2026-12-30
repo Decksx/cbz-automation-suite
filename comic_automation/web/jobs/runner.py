@@ -469,7 +469,8 @@ def main(argv=None):
     from ..watcher_observer import WatcherObserver
     observer = WatcherObserver()  # private to this host; never the server's
     try:
-        registry = LaunchRegistry(state.config.paths, state.config.python_executable)
+        registry = LaunchRegistry(state.config.paths, state.config.python_executable,
+                                  fixed=state.config.fixed_values)
         bindings = RegistryBindings(registry, observer)
         runner = Runner.start(JobStore(state), args.job_id, args.nonce,
                               registry=bindings.reconstruct, watcher_start_observer=observer)
