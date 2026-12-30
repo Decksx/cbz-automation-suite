@@ -175,11 +175,13 @@ class Runner:
                         current=store.get(job_id)
                         if (current['stop_requested_ms'] is not None
                                 and current['state_version']==owner.version+1):
+                            exception_class=type(exc).__name__
                             def finish_stop():
                                 observer=owner.watcher_start_observer
                                 if observer is not None and not observer.close(): observer.wait_closed()
                                 from .prebirth_stop import finish_claimed_stop
-                                return finish_claimed_stop(store,claim,owner.row,attempted=attempted)
+                                return finish_claimed_stop(store,claim,owner.row,attempted=attempted,
+                                                           pre_attempt_exception=exception_class)
                             owner.phase='stopping_before_birth'
                             owner._dispatch('prebirth_stop',finish_stop)
                             return owner
