@@ -16,6 +16,25 @@ from comic_automation.web.tool_schema import load_registry
 from comic_automation.web.watcher_paths import check_watcher_paths
 
 TOOL = load_registry()["watcher"]
+
+
+# The media-naming registry is a ``fixed`` parameter: the console supplies it
+# from configuration (ConsoleConfig.fixed_values), never the browser. These
+# tests supply the same default a LaunchRegistry without configuration uses.
+from comic_automation.web import argv as _argv
+from comic_automation.web.launch_registry import DEFAULT_NUMBER_STYLE_REGISTRY
+
+FIXED = {"naming.number_style_registry": DEFAULT_NUMBER_STYLE_REGISTRY}
+# Always emitted last: the registry is the watcher schema's final parameter.
+REGISTRY_ARGS = ["--number-style-registry", DEFAULT_NUMBER_STYLE_REGISTRY]
+
+
+def build_argv(tool, supplied, fixed=FIXED):
+    return _argv.build_argv(tool, supplied, fixed)
+
+
+def resolve_params(tool, supplied, fixed=FIXED):
+    return _argv.resolve_params(tool, supplied, fixed)
 KEYS = ("resolver_comix_root", "resolver_manga_root",
         "resolver_quarantine_root", "ai_decensor_archive_dir")
 

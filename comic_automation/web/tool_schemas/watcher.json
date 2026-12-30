@@ -54,6 +54,9 @@
      "emit": {"style": "option", "flag": "--ai-decensor-archive-dir"}},
     {"key": "ai_decensor_reprocess", "type": "bool", "default": false, "group": "decensor",
      "when": {"ai_decensor": true}, "label": "Reprocess even if selected methods were already applied",
-     "emit": {"style": "flag", "flag": "--ai-decensor-reprocess"}}
+     "emit": {"style": "flag", "flag": "--ai-decensor-reprocess"}},
+    {"key": "number_style_registry", "type": "fixed", "source": "naming.number_style_registry",
+     "label": "Media naming registry (from console configuration)",
+     "emit": {"style": "option", "flag": "--number-style-registry"}}
   ]
 }

@@ -106,7 +106,8 @@ def test_explicit_path_is_emitted_but_not_requested_as_a_default(fixture):
 def test_inactive_paths_are_not_requested_or_checked(fixture):
     reg,obs,_,_,_,calls=fixture
     result=reg.prepare_watcher({'series_resolver':False},obs)
-    assert calls[0][4]==() and result.spec.arguments==('-X','utf8','-m','scripts.cbz_watcher')
+    assert calls[0][4]==() and result.spec.arguments==('-X','utf8','-m','scripts.cbz_watcher',
+        '--number-style-registry',lr.DEFAULT_NUMBER_STYLE_REGISTRY)
 
 
 @pytest.mark.parametrize('params', [{'watch_folder':'C:/override'}, {'resolver_threshold':True},

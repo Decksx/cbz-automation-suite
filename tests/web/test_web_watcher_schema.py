@@ -27,6 +27,25 @@ from comic_automation.web.tool_schema import load_registry
 from scripts.cbz_watcher import build_argument_parser
 
 TOOL = load_registry()["watcher"]
+
+
+# The media-naming registry is a ``fixed`` parameter: the console supplies it
+# from configuration (ConsoleConfig.fixed_values), never the browser. These
+# tests supply the same default a LaunchRegistry without configuration uses.
+from comic_automation.web import argv as _argv
+from comic_automation.web.launch_registry import DEFAULT_NUMBER_STYLE_REGISTRY
+
+FIXED = {"naming.number_style_registry": DEFAULT_NUMBER_STYLE_REGISTRY}
+# Always emitted last: the registry is the watcher schema's final parameter.
+REGISTRY_ARGS = ["--number-style-registry", DEFAULT_NUMBER_STYLE_REGISTRY]
+
+
+def build_argv(tool, supplied, fixed=FIXED):
+    return _argv.build_argv(tool, supplied, fixed)
+
+
+def resolve_params(tool, supplied, fixed=FIXED):
+    return _argv.resolve_params(tool, supplied, fixed)
 STAGES = TOOL.param("ai_decensor_models").get("choices")
 COMIX, MANGA, QUAR, ARCHIVE = r"D:\Lib\Comix", r"D:\Lib\Manga", r"D:\Lib\_q", r"E:\originals"
 
@@ -111,7 +130,9 @@ def _tk_command(values: dict) -> list[str]:
         "ai_decensor_reprocess": _Var(values["ai_decensor_reprocess"]),
     }
     tk_tool = next(t for t in cbz_gui.TOOLS if t["id"] == "watcher")
-    return launcher._build_command(tk_tool)
+    # Tk's watcher reads the registry from CBZ_NUMBER_STYLE_REGISTRY; the
+    # console's launched tools get no CBZ_* variables, so it passes it explicitly.
+    return launcher._build_command(tk_tool) + ["--number-style-registry", values["number_style_registry"]]
 
 
 @pytest.mark.parametrize("name,params", CASES, ids=[c[0] for c in CASES])
@@ -142,17 +163,22 @@ def test_the_schema_defaults_are_tks_defaults():
 def test_tk_falls_back_to_black_bars_and_so_does_the_console():
     values = resolve_params(TOOL, {"ai_decensor": True})
     values["ai_decensor_models"] = []          # every Tk stage left at "None"
-    assert _tk_command(values)[-2:] == ["--ai-decensor-model", "black_bars"]
-    assert build_argv(TOOL, {"ai_decensor": True})[-2:] == ["--ai-decensor-model", "black_bars"]
+    assert _tk_command(values)[-4:] == ["--ai-decensor-model", "black_bars", *REGISTRY_ARGS]
+    assert build_argv(TOOL, {"ai_decensor": True})[-4:] == ["--ai-decensor-model", "black_bars", *REGISTRY_ARGS]
 
 
 def test_the_schema_exposes_exactly_the_tk_flags_and_omits_cli_only_options():
-    flags = {p.emit.flag for p in TOOL.params}
+    flags = {p.emit.flag for p in TOOL.params if p.type != "fixed"}
     assert flags == TK_FLAGS
+    # Tk's watcher reads its naming registry from CBZ_NUMBER_STYLE_REGISTRY. The
+    # console's launched tools get no CBZ_* variables, so leaving the flag out
+    # meant legacy naming (2026-12-30); configuration now supplies it.
+    fixed = {p.emit.flag for p in TOOL.params if p.type == "fixed"}
+    assert fixed == {"--number-style-registry"}
     parser_flags = {opt for action in build_argument_parser()._actions for opt in action.option_strings}
-    # Options the parser has but Tk never passes keep the watcher's own defaults.
-    omitted = parser_flags - TK_FLAGS - {"-h", "--help"}
-    assert {"--stop-file", "--number-style", "--number-style-registry", "--processing-root",
+    # Options the parser has but the console never passes keep the watcher's own defaults.
+    omitted = parser_flags - TK_FLAGS - fixed - {"-h", "--help"}
+    assert {"--stop-file", "--number-style", "--processing-root",
             "--review-root", "--quarantine-root", "--camelia-root", "--camelia-python",
             "--ai-decensor-backup-dir", "--readiness-stall-minutes", "--readiness-hold-root"} == omitted
 
@@ -179,7 +205,8 @@ def test_the_schema_exposes_exactly_the_tk_flags_and_omits_cli_only_options():
     ({"ai_decensor_reprocess": False}, "applies only when"),
     # Never browser-selectable in M6b.
     ({"stop_file": r"C:\stop"}, "unknown parameters"),
-    ({"number_style_registry": r"C:\r.json"}, "unknown parameters"),
+    # Configuration supplies it (a fixed parameter); the browser never can.
+    ({"number_style_registry": r"C:\r.json"}, "is fixed by configuration"),
     ({"watch_folder": r"C:\elsewhere"}, "unknown parameters"),
 ])
 def test_values_the_watcher_schema_forbids_are_refused(params, message):
@@ -237,7 +264,8 @@ def _tk_command_raw(values: dict, **raw_fields) -> list[str]:
         **raw_fields,
     }
     launcher._option_vars = {key: _Var(value) for key, value in fields.items()}
-    return launcher._build_command(next(t for t in cbz_gui.TOOLS if t["id"] == "watcher"))
+    return (launcher._build_command(next(t for t in cbz_gui.TOOLS if t["id"] == "watcher"))
+            + ["--number-style-registry", values["number_style_registry"]])
 
 
 @pytest.fixture
@@ -345,7 +373,7 @@ def test_a_threshold_has_one_spelling_whatever_json_type_it_arrived_as(given, sp
 def test_an_inactive_parameter_still_resolves_its_default_for_the_seal():
     values = resolve_params(TOOL, {"series_resolver": False})
     assert values["resolver_threshold"] == 0.95 and values["resolver_refresh"] is False
-    assert build_argv(TOOL, {"series_resolver": False}) == ["-m", "scripts.cbz_watcher"]
+    assert build_argv(TOOL, {"series_resolver": False}) == ["-m", "scripts.cbz_watcher", *REGISTRY_ARGS]
 
 
 def test_the_watcher_is_listed_but_not_launchable_until_the_m6b_backend():

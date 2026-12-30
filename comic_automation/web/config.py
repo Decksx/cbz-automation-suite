@@ -71,6 +71,18 @@ class ConsoleConfig:
     python_executable: str
     settings: dict[str, Setting] = field(default_factory=dict)
 
+    @property
+    def fixed_values(self) -> dict[str, str]:
+        """Values for schema parameters of type ``fixed``, keyed by their ``source``.
+
+        Launched tools get an environment built from scratch with no ``CBZ_*``
+        variables, so a setting the watcher would otherwise read from the
+        environment (its media naming registry) has to reach it on the command
+        line instead. Without this the console's watcher silently fell back to
+        legacy naming (2026-12-30).
+        """
+        return {"naming.number_style_registry": self.number_style_registry}
+
     def report(self) -> dict[str, dict[str, Any]]:
         """The ``GET /api/config`` payload: every value with its provenance."""
         return {

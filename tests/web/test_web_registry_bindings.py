@@ -55,7 +55,7 @@ def test_foreign_dependencies_refuse(bad):
 
 @pytest.mark.parametrize('failure',[None,'start','run'])
 def test_runner_main_binds_one_private_observer_and_waits_on_failure(tmp_path,monkeypatch,failure):
-    state=SimpleNamespace(config=SimpleNamespace(paths={},python_executable=''))
+    state=SimpleNamespace(config=SimpleNamespace(paths={},python_executable='',fixed_values={}))
     calls=[];seen=[]
     monkeypatch.setattr(r.state_dir,'state_dir_from_env',lambda:tmp_path)
     monkeypatch.setattr(r.state_dir,'inspect_state_dir',lambda *a,**k:state)
