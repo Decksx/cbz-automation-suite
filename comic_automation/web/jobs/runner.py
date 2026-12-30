@@ -242,6 +242,16 @@ class Runner:
                                self.process,self.pump,outcome_mapper=self.spec.outcome_mapper)
         return _WatcherPublished(row) if adopted else result
 
+    def _finalize(self):
+        """Reconcile one exact late intent without importing or overwriting old proof."""
+        row=self.row
+        if self.spec.watcher_stop is not None and self.store.get(self.claim.job_id)!=row:
+            from .late_receipt import republish_after_late_intent
+            row=republish_after_late_intent(self.store,self.claim,row,self.process,self.pump,
+                attempted=self.stop_attempted,outcome_mapper=self.spec.outcome_mapper)
+        return self.store.finalize(self.claim,row['state_version'],self.process,self.pump,
+                                   outcome_mapper=self.spec.outcome_mapper)
+
     def _collect(self, now):
         op = self.io
         if op is None:
@@ -384,8 +394,7 @@ class Runner:
                 self._dispatch("publish", self._publish)
             else:
                 self.phase = "finalizing"
-                self._dispatch("finalize", lambda: self.store.finalize(self.claim, self.version,
-                    self.process, self.pump, outcome_mapper=self.spec.outcome_mapper))
+                self._dispatch("finalize", self._finalize)
         elif self.running_saved and self.reason is None and now >= self.next_refresh:
             self._dispatch("refresh", self._refresh)
 

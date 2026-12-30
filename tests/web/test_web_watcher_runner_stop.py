@@ -175,7 +175,9 @@ def test_nonrunning_wait_refresh_requires_recheck_even_without_intent(owner,monk
     assert not value.stop_launch.stop_file.exists()
 
 
-@pytest.mark.parametrize('mode',['no_intent','delivered','finalize_race','undelivered_exit'])
+@pytest.mark.parametrize('mode',['no_intent','delivered','finalize_race','undelivered_exit',
+                               'late_archive_exists','late_old_corrupt','late_republish_io',
+                               'late_changed_old','late_changed_archive'])
 def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mode):
     """A disposable Python module stands in for the watcher; all native/log proof is real."""
     with_intent=mode=='delivered'
@@ -221,17 +223,44 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
             value.next_refresh=0; value.tick(); collect(value)
             assert value.stop_delivered is True and value.reason is None
         running_snapshot=dict(value.row)
+        old_receipts=[]; final_snapshots=[]
         if mode=='undelivered_exit':
             from comic_automation.web.jobs.stop_intent import record_stop_intent
             record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='undelivered fixture')
-        if mode=='finalize_race':
+        if mode=='finalize_race' or mode.startswith('late_'):
             from comic_automation.web.jobs.stop_intent import record_stop_intent
             publish=r.receipts.publish
             def accepted_after_publication(*args,**kwargs):
+                if old_receipts and mode=='late_republish_io': raise OSError('replacement publication failed')
                 result=publish(*args,**kwargs)
-                record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='late fixture')
+                if not old_receipts:
+                    root=state.path/'jobs'/row['job_id']
+                    old_receipts.append((root/'exit.json').read_bytes())
+                    record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='late fixture')
+                    if mode=='late_archive_exists': (root/'exit.before_stop.json').write_bytes(b'occupied')
+                    if mode=='late_old_corrupt': (root/'exit.json').write_bytes(b'corrupt')
                 return result
             monkeypatch.setattr(r.receipts,'publish',accepted_after_publication)
+            if mode=='late_changed_old':
+                from comic_automation.web.jobs import late_receipt
+                record=late_receipt.record_undelivered_exit
+                def changed_old(*args,**kwargs):
+                    result=record(*args,**kwargs)
+                    (state.path/'jobs'/row['job_id']/'exit.json').write_bytes(b'changed after verification')
+                    return result
+                monkeypatch.setattr(late_receipt,'record_undelivered_exit',changed_old)
+            if mode=='late_changed_archive':
+                from comic_automation.web.jobs import late_receipt
+                rename=late_receipt.os.rename
+                def changed_archive(source,target):
+                    rename(source,target)
+                    if Path(target).name=='exit.before_stop.json': Path(target).write_bytes(b'changed archive')
+                monkeypatch.setattr(late_receipt.os,'rename',changed_archive)
+            finalize=store.finalize
+            def captured_finalization(*args,**kwargs):
+                final_snapshots.append(store.get(row['job_id']))
+                return finalize(*args,**kwargs)
+            monkeypatch.setattr(store,'finalize',captured_finalization)
         (tmp_path/'release').touch()
         if mode=='undelivered_exit':
             # Natural exit and durable logs win before the runner next dispatches.
@@ -242,18 +271,36 @@ def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mod
             assert value.published and value.reason is None
             running_snapshot=dict(value.row)  # adopted version before the finalize result is collected
         until(value,lambda:value.done,timeout=60)
-        if mode=='finalize_race':
+        if mode.startswith('late_'):
             assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
             assert value.reason=='PERSISTENCE_FAILED:finalize:JobRefused'
-            receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
-            assert receipt['version']==1 and receipt['stop']=={'requested':False,'delivered':False}
-            with pytest.raises(JobRefused,match='^RECEIPT_STOP_DELIVERY_MISMATCH$'):
-                r.receipts.read_for_recovery(store,value.row,spec.outcome_mapper)
-            return  # published old receipt cannot erase the subsequently accepted intent
+            root=state.path/'jobs'/row['job_id']
+            if mode=='late_archive_exists':
+                assert (root/'exit.before_stop.json').read_bytes()==b'occupied'
+                assert all(e['event']!='operator_stop_not_delivered' for e in store.events(row['job_id']))
+            if mode=='late_old_corrupt': assert (root/'exit.json').read_bytes()==b'corrupt'
+            if mode=='late_republish_io':
+                assert (root/'exit.before_stop.json').read_bytes()==old_receipts[0]
+                assert not (root/'exit.json').exists()
+            if mode=='late_changed_old':
+                assert (root/'exit.json').read_bytes()==b'changed after verification'
+                assert not (root/'exit.before_stop.json').exists()
+            if mode=='late_changed_archive':
+                assert (root/'exit.before_stop.json').read_bytes()==b'changed archive'
+                assert not (root/'exit.json').exists()
+                assert all(e['event']!='receipt_archived_before_stop' for e in store.events(row['job_id']))
+            return
+        if mode=='finalize_race':
+            running_snapshot=final_snapshots[-1]
+            archive=state.path/'jobs'/row['job_id']/'exit.before_stop.json'
+            assert archive.read_bytes()==old_receipts[0]
+            archived=json.loads(archive.read_bytes())
+            assert archived['version']==1 and archived['stop']=={'requested':False,'delivered':False}
+            assert any(e['event']=='receipt_archived_before_stop' for e in store.events(row['job_id']))
         assert value.row['state']=='succeeded' and value.reason is None
         assert value.stop_delivered is with_intent
         receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
-        requested=with_intent or mode=='undelivered_exit'
+        requested=with_intent or mode in ('undelivered_exit','finalize_race')
         assert receipt['version']==(2 if requested else 1)
         assert receipt['stop']=={'requested':requested,'delivered':with_intent}
         if requested:
