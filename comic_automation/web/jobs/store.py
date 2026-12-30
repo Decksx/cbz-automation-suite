@@ -104,6 +104,8 @@ class RunnerClaim:
     _handle: object
     _release: Callable | None = None
     _closed: bool = False
+    # Fixed at successful claim commit, never rebuilt after concurrent intent.
+    _claimed_snapshot: dict | None = None
 
     def close(self) -> None:
         """Release only the OS lock; the durable claimed row still holds admission."""
@@ -449,7 +451,8 @@ class JobStore:
                     raise JobRefused("CLAIM_FENCED")
                 row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
                 self._event(db, row, "claimed", f"runner:{runner.pid}:{runner.created_at}", now)
-            return RunnerClaim(job_id, nonce, runner, handle, self._release_claim)
+            return RunnerClaim(job_id, nonce, runner, handle, self._release_claim,
+                               _claimed_snapshot=dict(row))
         except BaseException:
             if handle is not None:
                 # Leave a closed failed-claim lock for retention; removing it
