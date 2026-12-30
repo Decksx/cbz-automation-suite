@@ -230,6 +230,24 @@ def test_a_nondefinitive_answer_mid_stop_keeps_checking(console, browser):
         page.context.close()
 
 
+def test_a_failed_first_check_right_after_stop_keeps_checking(console, browser):
+    """Connector P2 on ae5b03e: the Stop POST succeeds but the check right
+    after it fails. The card must still retry and reach Stopped unprompted."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply({"error": "TOOL_UNAVAILABLE", "message": "Blip."}, 503),
+                                  _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+    finally:
+        page.context.close()
+
+
 def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, browser):
     page, calls = _page(browser, console, {
         ("GET", "/api/watcher"): [_reply(dict(MINE, state="unverified", pid=None))],
