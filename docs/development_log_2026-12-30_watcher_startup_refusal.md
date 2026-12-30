@@ -1,5 +1,22 @@
 # Fix-forward: terminal startup refusal was hidden by a test wait — 2026-12-30
 
+## Review follow-up
+
+Claude reproduced 58 passes at 2bd9241 and requested the running_saved=True
+uncertainty witness. The uncertainty case now runs with both running_saved=False
+and True, retaining an explicit non-empty reason. Both must fail immediately
+with that cause. Removing the reason condition from the post-wait check now
+fails the True case (1 failed, 1 passed); a saved running transition cannot turn
+sticky uncertainty into startup success.
+
+Fresh targeted result: **59 passed in 23.30 seconds** (24 runner-Stop and 35
+start-gate cases). Runtime is unchanged and diff check passes; no full local
+suite was rerun. Claude identified removal of the done predicate as equivalent
+under the terminal predicate; the fixed observer clocks remain a disclosed
+fixture mitigation, not proof of the unavailable original CI cause. This new
+head needs both green CI events, clean connector and fresh review. Priority
+task 300 continues to block further Stop work until those gates pass.
+
 ## Failed merge evidence and diagnosis
 
 #310 merged as 9c296aa despite failed push run 52674500431 (job 163013428777).
