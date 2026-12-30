@@ -178,6 +178,13 @@ class Supervisor:
         with self._operation():
             return JobActions(self.store).stop(job_id, nonce, version, actor=actor)
 
+    def stop_watcher(self, job_id, nonce, version, *, actor):
+        """Persist v3 graceful intent; the claimed runner owns signal delivery."""
+        from .stop_intent import record_stop_intent
+        from .views import _summary
+        with self._operation():
+            return {'job':_summary(record_stop_intent(self.store,job_id,nonce,version,actor=actor))}
+
     def subscribe_logs(self, job_id, *, cursor="0", session_valid):
         """Transfer one subscription to HTTP; the manager retains source lifetime."""
         with self._operation():
