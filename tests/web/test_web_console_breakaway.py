@@ -19,6 +19,25 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="job objects are Windows-only")
 
+
+def _this_process_in_job() -> bool:
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    r = wintypes.BOOL()
+    assert k.IsProcessInJob(k.GetCurrentProcess(), None, ctypes.byref(r))
+    return bool(r.value)
+
+
+# Leaving a job needs every job above it to allow breakaway too. GitHub's
+# Windows runners already run the suite inside a job, so a child can never
+# end up outside every job there; the "outside" cases only mean something
+# when the test process itself starts outside one (2026-12-30, CI on #317).
+needs_no_outer_job = pytest.mark.skipif(os.name == "nt" and _this_process_in_job(),
+                                        reason="the test process is already inside a job object")
+
 APPS = Path(__file__).resolve().parents[2] / "apps"
 
 _CHILD = r"""
@@ -84,6 +103,7 @@ def _child_job_state(job: bool, breakaway_ok: bool = False) -> str:
     return done.stdout.strip().splitlines()[-1]
 
 
+@needs_no_outer_job
 def test_the_server_leaves_a_job_that_allows_breakaway():
     assert _child_job_state(job=True, breakaway_ok=True) == "NOT_IN_JOB"
 
@@ -94,5 +114,6 @@ def test_a_job_that_forbids_breakaway_still_starts_the_server():
     assert _child_job_state(job=True, breakaway_ok=False) == "IN_JOB"
 
 
+@needs_no_outer_job
 def test_outside_any_job_nothing_changes():
     assert _child_job_state(job=False) == "NOT_IN_JOB"
