@@ -15,14 +15,13 @@ worked on it since 2026-10-22.
 **These figures are planning estimates, not approval counts.** They were
 read on 2026-12-30 from the live
 `G:\ComicAutomation\TestDatabase\inspection-working.db` (migration 014,
-2.45 GB) opened with `immutable=1`. That isn't a WAL-aware snapshot of a
-live database in general. Here the file was checkpointed and closed:
-there was no `-wal` or `-shm` beside it. A plain copy taken then is
+2.45 GB) opened with `immutable=1`, which isn't a WAL-aware snapshot.
+At the time there was no `-wal` or `-shm` beside it, a plain copy was
 byte-identical (`cmp`), its mtime didn't change across the copy, and
-`quick_check` is ok. That copy is the one the rehearsal now running uses.
-The rehearsal
-(step R) recollects every count from a `backup_cli.py` copy, and only
-those counts go to an apply. The sample and inventory were one-off
+`quick_check` was ok. Those are diagnostics, not proof that no writer
+was active, so that plain copy is only good for trying the tools out.
+The rehearsal counts that go to Codex and David (step R) come from a
+`backup_cli.py` copy, and only those counts go to an apply. The sample and inventory were one-off
 scripts whose output wasn't saved as an artifact. That's a gap, and the
 rehearsal report replaces them.
 
@@ -246,15 +245,11 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
    out. Nightly runs skip busy windows.
 5. `TestDatabase` folder: left as it is.
 
-## Open question for the first run (claude-lead, for codex-lead)
-
-Can the one-time manual catch-up run step 3 with today's scan, before
-code item (a) exists? Here's what I mean:
-- Each root first gets a `--dry-run` that must report 0 errors. Then the
-  real scan's JSON must also report 0 errors. A 0-error real scan means
-  `mark_missing` decided from a complete walk.
-- If it reports errors, that root's missing marks are suspect, so rerun
-  the scan. A path that reappears is restored (event `restored`), at the
-  cost of re-hashing that book. A wrong mark is reversible, not lost
-  history.
-- Code item (a) is still required before any nightly run.
+6. Running step 3 with today's `scan_library` before code item (a)
+   exists, gated on a 0-error dry run: no (re-review of 60462c3). A clean
+   dry run says nothing about an error in the later live walk, which
+   commits missing marks before its report is checked. Rescanning isn't
+   a rollback either: `record_archive` treats a restored path as changed
+   and clears its stored SHA-256, content signature and page count. So
+   the manual catch-up waits for item (a) too, and step 3 always decides
+   missing from the step 1 inventory.
