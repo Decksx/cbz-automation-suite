@@ -1,5 +1,6 @@
 """Read-only adoption with a real temporary claim; no watcher or signal launch."""
 from dataclasses import replace
+from types import SimpleNamespace
 import os
 import json
 import pytest
@@ -72,6 +73,19 @@ def test_closed_claim_cannot_adopt(intent):
         adopt_stop_intent(db,claim,previous)
 
 
+def test_duck_typed_claim_is_refused_before_opening_the_home(intent,monkeypatch):
+    """The input guard must run before filesystem I/O, not just the later DB fence."""
+    _,db,previous,claim = intent
+    request(intent)
+    copied = SimpleNamespace(**vars(claim))
+    def unexpected(*args,**kwargs):
+        raise AssertionError('duck-typed claim reached home inspection')
+    with monkeypatch.context() as patch:
+        patch.setattr(db,'_home',unexpected)
+        with pytest.raises(JobRefused,match='^LIVE_MATCHING_CLAIM_REQUIRED$'):
+            adopt_stop_intent(db,copied,previous)
+
+
 def test_command_bytes_must_still_match_the_intent(intent):
     home,db,previous,claim = intent
     request(intent)
@@ -137,7 +151,8 @@ def test_privacy_is_rechecked_after_command_read(intent,monkeypatch):
 
 
 @pytest.mark.parametrize('field,value',[
-    ('state_version',True),('state','admitted'),('updated_ms','1000'),
+    ('state_version',True),('state_version',0),('state_version',2**63-1),
+    ('state','admitted'),('updated_ms','1000'),
 ])
 def test_invalid_previous_snapshot_is_refused(intent,field,value):
     _,db,previous,claim = intent
