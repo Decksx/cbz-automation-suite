@@ -194,8 +194,13 @@ export function startWatcher({ announce, openJob } = {}) {
         // A failed job read keeps a pending stop's job, so the card stays on
         // Stopping and the next poll retries (Codex, #314 comment 8227428691).
         // Without a pending stop it just hides Stop until a later check.
-        if (read !== undefined) job = read;
-        else if (job?.stop_requested_ms == null || job.job_id !== data.job_id) job = null;
+        // Likewise an answer that names no console job but isn't Stopped (a
+        // busy or timed-out observer reads unknown/unverified with no job id)
+        // keeps the pending stop and its polling (connector P2 on bf8dc8b).
+        const pending = job?.stop_requested_ms != null;
+        if (read === null && pending && data.state !== "stopped") { /* keep job */ }
+        else if (read !== undefined) job = read;
+        else if (!pending || job.job_id !== data.job_id) job = null;
       }
     } catch (err) {
       failure = err.message || "The request failed.";
