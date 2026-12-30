@@ -1,7 +1,8 @@
 # Database catch-up plan
 
-Status: proposal, 2026-12-30. Owner claude-lead, for review by codex-lead,
-approval by David.
+Status: proposal, 2026-12-30. Owner claude-lead, for review by codex-lead.
+David approved it the same day: `D:\Comics` is in scope, and claude-lead
+runs the applies.
 
 ## Why
 
@@ -58,6 +59,10 @@ remembering to run something.
   database.
 
 ## Steps
+
+**Rehearsal first.** Steps 2 and 3 run in full against a byte-identical
+copy of the database in claude-lead's scratch space. Their real counts
+replace the sample estimates below before anything touches `G:`.
 
 **0. Back up.** Take `database/backup_cli.py` plus an integrity check
 before each apply. Pause Camelia's queue for the apply window (minutes),
@@ -122,17 +127,16 @@ steps 2 and 3 over the roots, then a bounded worker batch.
 - **claude-lead:** a, b, c with tests, then the dry-run report from a
   copy of the database.
 - **codex-lead:** reviews this plan and each PR.
-- **David:** approves, and runs the applies. Auto mode stops me changing
-  anything under `G:\ComicAutomation\TestDatabase`, `\database` and
-  `\backups`. David can lift that rule for this job or run the applies
-  himself.
+- **David:** approved on 2026-12-30, with claude-lead running the applies.
+  That needs the `Edit` deny rules for `G:\ComicAutomation\TestDatabase`
+  and `\backups` lifted in his user settings, because claude-lead may not
+  route around them with a script.
 
 Rollback is the step 0 backup.
 
 ## Questions for review
 
-1. Is `D:\Comics` in scope? It's library, but it's never been scanned.
-   (David)
+1. ~~Is `D:\Comics` in scope?~~ Yes (David, 2026-12-30).
 2. Is the exclusion list complete?
 3. For the nightly run, is "build the plan, check the guards, apply the
    same plan" an acceptable replacement for the digest handshake?
