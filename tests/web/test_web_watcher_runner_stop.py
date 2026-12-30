@@ -1,7 +1,11 @@
-"""Actual runner dispatch and temporary signal; native observation is a recorder."""
+"""Runner dispatch with temporary signal, native-child and observation-recorder cases."""
 from dataclasses import replace
 from types import SimpleNamespace
+import hashlib
+import json
 import os
+from pathlib import Path
+import sys
 import threading
 import pytest
 from comic_automation.database import dal
@@ -143,3 +147,80 @@ def test_delivered_refresh_still_requires_a_live_claim(owner):
     value.tick(); collect(value); value.claim.close()
     with pytest.raises(JobRefused,match='LIVE_MATCHING_CLAIM_REQUIRED'):
         value._refresh()
+
+
+def test_unchanged_refresh_refences_the_row_after_the_initial_read(owner,monkeypatch):
+    value,_,_,_=owner
+    value.tick(); collect(value)
+    get=value.store.get
+    def moved(job_id):
+        snapshot=get(job_id)
+        with dal.connection_scope(value.store.database) as db:
+            db.execute("UPDATE jobs SET outcome='changed' WHERE job_id=?",(job_id,))
+        return snapshot
+    monkeypatch.setattr(value.store,'get',moved)
+    with pytest.raises(JobRefused,match='^STOP_REFRESH_FENCED$'): value._refresh()
+
+
+def test_nonrunning_wait_refresh_requires_recheck_even_without_intent(owner,monkeypatch):
+    """V3 fences this earlier; the collector still protects legacy wait refresh."""
+    value,_,_,_=owner
+    value.spec=replace(value.spec,watcher_stop=None,stop_policy='wait')
+    snapshot=dict(value.row,state='uncertain',stop_requested_ms=None)
+    monkeypatch.setattr(value.store,'get',lambda job_id:snapshot)
+    value.tick(); collect(value)
+    assert value.reason=='STOP_OR_STATE_RECHECK_REQUIRED' and not value.stop_delivered
+    assert not value.stop_launch.stop_file.exists()
+
+
+def test_natural_v3_exit_without_intent_publishes_a_real_v1_receipt(tmp_path):
+    """A disposable Python module stands in for the watcher; all native/log proof is real."""
+    from comic_automation.web import state_dir as sd, watcher_observer as w
+    from comic_automation.web.jobs.launch_spec import FileSeal, LaunchSpec
+    from comic_automation.web.jobs.store import JobStore, VerifiedRequest
+    from test_web_watcher_start_gates import BINDING, stopped
+    from test_web_runner import until
+    from web_support import private_dir
+    package=tmp_path/'scripts'; package.mkdir(); (package/'__init__.py').write_text('')
+    source=package/'cbz_watcher.py'
+    source.write_text("from pathlib import Path\nimport time\nprint('ready',flush=True)\n"
+                      "while not Path('release').exists(): time.sleep(.01)\n")
+    schema=tmp_path/'schema.json'; schema.write_text('{}')
+    executable=Path(sys.executable)
+    files=tuple(FileSeal(role,path,hashlib.sha256(path.read_bytes()).hexdigest()) for role,path in
+                [('source',source),('registry',schema),('interpreter',executable)])
+    spec=LaunchSpec(executable,('-X','utf8','-m','scripts.cbz_watcher'),tmp_path,
+                   {'SYSTEMROOT':os.environ['SYSTEMROOT']},files,'watcher-exit-v1',
+                   lambda code:'succeeded' if code==0 else 'failed',
+                   watcher_start=BINDING,watcher_stop=WatcherStopBinding(),stop_policy='watcher-graceful-v1')
+    state=sd.open_state_dir(private_dir(tmp_path/'state'),environ={})
+    server_observer=w.WatcherObserver(operation=lambda *a,**k:stopped())
+    runner_observer=w.WatcherObserver(operation=lambda *a,**k:stopped())
+    value=None
+    try:
+        request=VerifiedRequest('watcher','fixture',spec.seal_document(),kind='service',
+                                readonly=False,dry_run=False,effects=('service',))
+        store=JobStore(state,verifier=lambda _:request,watcher_start_observer=server_observer)
+        row=store.admit({})
+        value=r.Runner.start(store,row['job_id'],row['nonce'],registry=lambda _:spec,
+                             watcher_start_observer=runner_observer)
+        until(value,lambda:value.running_saved or value.reason is not None,timeout=60)
+        assert value.running_saved and value.reason is None
+        # Force an actual unchanged refresh while the child is held alive.
+        value.next_refresh=0; value.tick()
+        assert value.io is not None and value.io.kind=='refresh'
+        collect(value)
+        assert value.stop_delivered is False and value.row['stop_requested_ms'] is None
+        (tmp_path/'release').touch()
+        until(value,lambda:value.done,timeout=60)
+        assert value.row['state']=='succeeded' and value.reason is None
+        assert value.stop_delivered is False
+        receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
+        assert receipt['version']==1 and receipt['stop']=={'requested':False,'delivered':False}
+        assert receipt['logs']['complete'] and receipt['descendants']['active_processes']==0
+        assert not (state.path/'jobs'/row['job_id']/'stop.request').exists()
+    finally:
+        (tmp_path/'release').touch()
+        if value is not None: until(value,lambda:value.done,timeout=60)
+        assert runner_observer.close() and server_observer.close()
+        state.close()
