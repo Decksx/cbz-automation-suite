@@ -227,11 +227,14 @@ export function startWatcher({ announce, openJob } = {}) {
         history.textContent = `Earlier check (${when(lastGood.observed_at)}), may be out of date: `
           + `${STATES[lastGood.state][0]}.`;
       }
-      const wasStopping = stopping;
+      // One failed check mid-stop shouldn't leave the card stuck; keep the
+      // pending job and keep checking. That includes the very first check
+      // after a successful Stop, before showStop has ever seen the stop
+      // (connector P2 on ae5b03e), so this reads the job, not the flag.
+      const pendingJob = job?.stop_requested_ms != null ? job : null;
       job = null;
       showStop(null);
-      // One failed check mid-stop shouldn't leave the card stuck; keep checking.
-      if (wasStopping) { stopping = true; poll = setTimeout(refresh, STOP_POLL_MS); }
+      if (pendingJob) { job = pendingJob; stopping = true; poll = setTimeout(refresh, STOP_POLL_MS); }
       status.textContent = "Status unknown.";
       announce?.("Watcher status unknown");
     }
