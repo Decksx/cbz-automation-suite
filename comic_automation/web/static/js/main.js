@@ -44,8 +44,9 @@ async function start() {
     renderConfig((await api("GET", "/api/config")).values);
     // Not awaited: a slow or failed watcher check shows on its own card and
     // must not hold up the tool runner or job history.
-    startWatcher({ announce });
-    const jobs = await startJobs();
+    let jobs = null;
+    startWatcher({ announce, openJob: (id) => jobs?.openJob?.(id) });
+    jobs = await startJobs();
     // An admitted job opens in the Jobs card. openJob arrives with the D4 job
     // view (#225); until then the tool card names the job and nothing opens.
     await startTools({ onJobCreated: (id) => jobs?.openJob?.(id), announce });
