@@ -28,13 +28,21 @@ def _evidence(store,row):
             or intents[0]['details_json']!=_json({'phase':'intent_only'})):
         raise JobRefused('PREBIRTH_STOP_INTENT_REQUIRED')
     version=intents[0]['state_version']
+    try:
+        details=json.loads(proof[0]['details_json']) if len(proof)==1 else {}
+    except (ValueError,TypeError):
+        raise JobRefused('PREBIRTH_STOP_PROOF_REQUIRED') from None
+    exception_class=details.get('pre_attempt_exception') if type(details) is dict else False
     if (len(proof)!=1 or proof[0]['state_version']!=version or version>row['state_version']
             or proof[0]['actor']!=f"runner:{row['runner_pid']}:{row['runner_created_at']}"
             or proof[0]['at_ms']<intents[0]['at_ms']
-            or proof[0]['details_json']!=_json({'proof':'never_attempted','intent_version':version})):
+            or (exception_class is not None and type(exception_class) is not str)
+            or proof[0]['details_json']!=_json({'proof':'never_attempted','intent_version':version,
+                                               'pre_attempt_exception':exception_class})):
         raise JobRefused('PREBIRTH_STOP_PROOF_REQUIRED')
     return dict(intent_version=version,requested_ms=intents[0]['at_ms'],
-                no_birth_event_seq=proof[0]['event_seq'],no_birth_recorded_ms=proof[0]['at_ms'],proof='never_attempted')
+                no_birth_event_seq=proof[0]['event_seq'],no_birth_recorded_ms=proof[0]['at_ms'],
+                proof='never_attempted',pre_attempt_exception=exception_class)
 
 
 def _document(store,row,ended_ms):
@@ -66,7 +74,7 @@ def read_claimed_stop_receipt(store,row):
     return expected,_digest(raw)
 
 
-def finish_claimed_stop(store,claim,previous,*,attempted):
+def finish_claimed_stop(store,claim,previous,*,attempted,pre_attempt_exception=None):
     """Publish proof before refusing, inside an owned worker after helper cleanup.
 
     attempted is retained Runner.start control flow, never JSON or reconstruction
@@ -98,7 +106,8 @@ def finish_claimed_stop(store,claim,previous,*,attempted):
             if existing is not None: raise JobRefused('PREBIRTH_STOP_PROOF_EXISTS')
             now=store._time(db)
             store._event(db,current,'stop_before_birth_proven',f'runner:{claim.runner.pid}:{claim.runner.created_at}',now,
-                         {'proof':'never_attempted','intent_version':row['state_version']})
+                         {'proof':'never_attempted','intent_version':row['state_version'],
+                          'pre_attempt_exception':pre_attempt_exception})
         payload=_json(_document(store,row,store.clock_ms())).encode('utf-8')
         with temporary.open('xb') as stream:
             stream.write(payload); stream.flush(); os.fsync(stream.fileno())
