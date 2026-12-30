@@ -108,8 +108,11 @@ def test_a_watcher_started_elsewhere_gets_no_stop_and_no_job_read(console, brows
 
 
 @pytest.mark.parametrize("error,status,text", [
-    ({"error": "WATCHER_GRACEFUL_STOP_REQUIRED", "message": "Started before graceful stop existed."}, 409,
-     "can't be stopped from the console: Started before graceful stop existed."),
+    # #313 sends the bare code as the message; the card shows a sentence instead.
+    ({"error": "WATCHER_GRACEFUL_STOP_REQUIRED", "message": "WATCHER_GRACEFUL_STOP_REQUIRED"}, 409,
+     "can't be stopped from the console: it was started before graceful Stop was switched on."),
+    ({"error": "SOME_NEW_CODE", "message": "SOME_NEW_CODE"}, 409,
+     "can't be stopped from the console: SOME_NEW_CODE"),
     ({"error": "STALE", "message": "Version moved."}, 409, "status changed while you clicked"),
     ({"error": "INTERNAL", "message": "Disk unhappy."}, 500, "Couldn't ask the watcher to stop: Disk unhappy."),
 ])
