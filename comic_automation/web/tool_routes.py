@@ -129,7 +129,12 @@ def dispatch(app, req):
         if req.method not in ("GET", "HEAD"):
             return error_response(405, "METHOD_NOT_ALLOWED", "Tool details are read-only.")
         defaults = {p.key: p.raw["default"] for p in tool.params if "default" in p.raw}
-        return json_response({"tool": _summary(tool), "schema": dict(tool.raw), "defaults": defaults})
+        # Fixed parameters come from configuration: the form has nothing to show
+        # or send for them (and would refuse a type it can't render). The preview
+        # still displays the full command, including their values.
+        schema = dict(tool.raw)
+        schema["params"] = [p for p in tool.raw["params"] if p.get("type") != "fixed"]
+        return json_response({"tool": _summary(tool), "schema": schema, "defaults": defaults})
     action = parts[4]
     if action not in ("preview", "runs"):
         return error_response(404, "NOT_FOUND", "No such endpoint.")
