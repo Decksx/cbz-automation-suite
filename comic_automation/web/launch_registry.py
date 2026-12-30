@@ -367,9 +367,11 @@ class LaunchRegistry:
                 stop=metadata[0].raw["stop"], watch_folder=prepared.watch_folder)
             return WatcherPreview(result, _json(response).encode("utf-8"))
 
-        stop_binding = None
+        from .jobs.launch_spec import WatcherStopBinding
+        # New jobs opt into graceful Stop. Reconstruction keeps the saved
+        # generation so existing wait-only watchers are never upgraded in place.
+        stop_binding = WatcherStopBinding() if command is None else None
         if command is not None and command['seal']['version'] == 3:
-            from .jobs.launch_spec import WatcherStopBinding
             stop_binding = WatcherStopBinding.from_document(command['seal']['watcher_stop'])
         return _prepare_watcher(observer, template, project=project if preview or command is not None else None,
                                 stop_binding=stop_binding)
