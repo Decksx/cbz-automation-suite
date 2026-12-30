@@ -39,6 +39,7 @@ def test_corrupt_event_evidence_is_refused_without_editing_history(proven,monkey
         with scope(*args,**kwargs) as db:
             def execute(sql,parameters=()):
                 cursor=db.execute(sql,parameters)
+                if 'operator_stop_not_delivered' in sql: return cursor
                 if 'SELECT * FROM job_events' not in sql: return cursor
                 rows=[dict(value) for value in cursor.fetchall()]
                 target='intent' if 'operator_stop_requested' in sql else 'delivery'
