@@ -1,5 +1,29 @@
 # Running-v3 Stop dispatch and retained supervision — 2026-12-30
 
+## Review follow-up: no-intent natural exit and refresh guards
+
+Claude's review at 50c577e caught 9/12 controls. Three new witnesses pin the
+survivors. A real contained Python module in a temporary scripts package runs
+through v3 admission/start, is held alive for an actual unchanged refresh, and
+then exits without any Stop intent. The test requires stop_delivered to remain
+false before and after exit, succeeded state, and a real v1 receipt whose Stop
+flags are both false. Native zero and complete durable logs are asserted. Only
+the bounded watcher-absence adapter is a fixture; no production watcher launches.
+
+An initial store.get snapshot followed by a row change before the live-claim
+read must raise STOP_REFRESH_FENCED. A non-running, no-intent wait-policy refresh
+must also enter STOP_OR_STATE_RECHECK_REQUIRED. V3's _refresh already fences
+non-running rows before that collector branch; the branch remains necessary for
+legacy wait refresh, so its direct worker-result witness is retained.
+
+Fresh new-file run: **13 passed in 6.93 seconds**. Removing each guard fails
+one named case: unchanged refresh invents delivered=true, final row comparison
+removed, and collector non-running state check removed. These controls do not
+rewrite runtime files. Runtime bytes remain identical to 50c577e. Diff check
+passes; no full local suite was rerun. Previous broad/native counts below remain
+attributed to that unchanged runtime, not relabeled as new measurements.
+Fresh exact-head review, both CI events and clean connector remain required.
+
 Runner.start now retains the exact StopLaunch prepared before birth. Once the
 running transition is committed, the runner's existing single I/O slot refreshes
 v3 jobs through one of two paths: an unchanged complete snapshot with a fresh
