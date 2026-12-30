@@ -70,6 +70,12 @@ class _WatcherRefresh:
     delivered: bool
 
 
+@dataclass(frozen=True)
+class _WatcherPublished:
+    """Receipt publication completed after safely adopting a late intent."""
+    row: dict
+
+
 class Runner:
     """Live claimed ownership; call tick repeatedly or run in a dedicated host.
 
@@ -89,6 +95,9 @@ class Runner:
         self.watcher_start_observer = None
         self.stop_launch = None
         self.stop_delivered = False
+        # Live history belongs to this retained runner, never reconstructed from
+        # absent artifacts after restart or reset after a failed operation.
+        self.stop_attempted = False
         self.next_refresh = 0
         self.hold_after = 0
 
@@ -204,13 +213,14 @@ class Runner:
         V3 refresh accepts only an unchanged authenticated snapshot or the exact
         intent transition. Every other generation/state change still fences us.
         Pre-birth intent and mark_running races retain their existing uncertainty
-        behavior until receipt protocol v2 can prove those separate outcomes.
+        behavior until their separate receipt branches can prove those outcomes.
         """
         current = self.store.get(self.claim.job_id)
         if self.spec is None or self.spec.watcher_stop is None:
             return current
         if current != self.row:
             from .stop_delivery import deliver_stop_intent
+            self.stop_attempted = True
             return _WatcherRefresh(deliver_stop_intent(self.store,self.claim,self.row,self.stop_launch),True)
         from ...database import dal
         with self.store._home(job_id=self.claim.job_id), dal.connection_scope(self.store.database,readonly=True) as db:
@@ -218,6 +228,19 @@ class Runner:
         if final != current:
             raise JobRefused('STOP_REFRESH_FENCED')
         return _WatcherRefresh(final,self.stop_delivered)
+
+    def _publish(self):
+        """Handle a known undispatched late intent using native/log proof in the worker."""
+        row=self.row
+        adopted=False
+        if self.spec.watcher_stop is not None and self.store.get(self.claim.job_id)!=row:
+            from .stop_undelivered import record_undelivered_exit
+            row=record_undelivered_exit(self.store,self.claim,row,self.process,self.pump,
+                                       attempted=self.stop_attempted)
+            adopted=True
+        result=receipts.publish(self.store,self.claim,row['state_version'],
+                               self.process,self.pump,outcome_mapper=self.spec.outcome_mapper)
+        return _WatcherPublished(row) if adopted else result
 
     def _collect(self, now):
         op = self.io
@@ -241,6 +264,9 @@ class Runner:
             self.hold_after = now + self.limits.poll
             return
         if op.kind == "publish":
+            if isinstance(op.value,_WatcherPublished):
+                self.row=op.value.row
+                self.version=self.row['state_version']
             self.published = True
         elif op.kind == "release":
             self.done = True
@@ -355,8 +381,7 @@ class Runner:
         elif settled and self.running_saved and self.reason is None:
             if not self.published:
                 self.phase = "publishing"
-                self._dispatch("publish", lambda: receipts.publish(self.store, self.claim, self.version,
-                    self.process, self.pump, outcome_mapper=self.spec.outcome_mapper))
+                self._dispatch("publish", self._publish)
             else:
                 self.phase = "finalizing"
                 self._dispatch("finalize", lambda: self.store.finalize(self.claim, self.version,
