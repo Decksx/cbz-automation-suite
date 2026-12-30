@@ -186,7 +186,8 @@ def build_server(state: StateDir, port: int | None = None) -> tuple[_Server, Con
         # uses the shared observer's separate fresh-proof gate; never promote
         # that negative evidence into a global maintenance permission.
         try:
-            registry = LaunchRegistry(state.config.paths, state.config.python_executable)
+            registry = LaunchRegistry(state.config.paths, state.config.python_executable,
+                                      fixed=state.config.fixed_values)
         except SchemaError as exc:
             raise StateDirRefused(f"Tool schemas are invalid: {exc}") from None
         from .watcher_observer import build_observer
