@@ -41,3 +41,23 @@ cases. These controls do not rewrite repository source. Diff check passes.
 Base d0df457 (#312) was independently fetched and its full tree
 a66edf30ad0a78a97c3a30a9ca801d7a228181c3 matches reviewed 1ea941a. The merge
 receipt reports both events green and clean connector; board 301 is done.
+
+## Stream fixture correction after review
+
+Claude reported five deterministic INVALID_STREAM_DATA failures in the PR CI
+event 52788290418. I missed the hand-built row in test_web_stream_frames when
+adding a required summary field. That fixture now supplies stop_requested_ms.
+New null/pending cases assert that SSE state frames and polling carry the same
+timestamp. Hiding the timestamp in the summary fails the pending stream case
+(one failed, one passed); runtime source is unchanged by this correction.
+
+Caller audit: JobActions returns complete rows from _row/SELECT *, recovery
+returns complete ledger rows, Supervisor's Stop helper returns record_stop_intent
+rows, and stream_manager supplies JobStore.get rows. JobViews' explicit column
+selection already includes stop_requested_ms in both list and detail. No other
+job-summary callers were found. The unrelated tool-summary function is separate.
+The correction updates the test fixture rather than making missing ledger data
+silently look like no Stop request. No new protocol or feature scope is added.
+Final targeted validation: **200 passed in 72.38 seconds** across stream frames,
+stream manager, Stop routes, job views and job actions. Diff check passes.
+Both fresh CI events and review on the new head remain merge gates.
