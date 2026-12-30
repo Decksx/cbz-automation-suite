@@ -87,7 +87,9 @@ class Runner:
     def __init__(self, store, claim, *, limits=Limits(), clock=time.monotonic):
         self.store, self.claim, self.limits, self.clock = store, claim, limits, clock
         self.process = self.pump = self.spec = self.io = None
-        self.row = None
+        # Capture at the claim commit, before concurrent intent can advance it.
+        snapshot=getattr(claim,'_claimed_snapshot',None)
+        self.row = dict(snapshot) if type(snapshot) is dict else None
         self.version, self.phase, self.reason, self.done = 2, "claimed", None, False
         self.root_exit = self.zero_at = self.cleanup_at = self.terminate_at = None
         self.running_saved = self.uncertain_saved = self.published = self.terminal = False
@@ -168,6 +170,22 @@ class Runner:
             no_birth = not attempted or (isinstance(exc, win32.NativeLaunchError)
                 and not exc.child_created and not isinstance(exc, win32.JobCollision))
             if owner.process is None and no_birth:
+                if not attempted and owner.row is not None:
+                    try:
+                        current=store.get(job_id)
+                        if (current['stop_requested_ms'] is not None
+                                and current['state_version']==owner.version+1):
+                            def finish_stop():
+                                observer=owner.watcher_start_observer
+                                if observer is not None and not observer.close(): observer.wait_closed()
+                                from .prebirth_stop import finish_claimed_stop
+                                return finish_claimed_stop(store,claim,owner.row,attempted=attempted)
+                            owner.phase='stopping_before_birth'
+                            owner._dispatch('prebirth_stop',finish_stop)
+                            return owner
+                    except Exception:
+                        owner._uncertain('PREBIRTH_STOP_SETUP_FAILED')
+                        return owner
                 try:
                     owner.row = store.refuse_before_create(claim, 2, reason=type(exc).__name__ + ":" + str(exc))
                     owner.terminal = True
@@ -294,6 +312,9 @@ class Runner:
             elif op.kind == "finalize":
                 self.terminal = True
                 self.phase = self.row["state"]
+            elif op.kind == 'prebirth_stop':
+                self.terminal = True
+                self.phase = self.row['state']
             elif op.kind == "refresh":
                 if (self.row["state"] != "running" or
                         self.row["stop_requested_ms"] is not None and not self.stop_delivered):
