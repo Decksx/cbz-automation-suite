@@ -1,0 +1,215 @@
+"""Watcher card Stop button in installed Edge, over a disposable real server.
+
+GET /api/watcher, GET /api/jobs/<id> and POST /api/watcher/stop are answered by
+route stubs in the browser, so these pin the card's behaviour against the
+agreed shape (hive #9050/#9053: the stop route takes {job_id, nonce,
+state_version} and returns {job}; refusals are 409, a stale version is STALE)
+without a live watcher. Nothing here reaches a real watcher or library.
+"""
+import json
+import time
+
+import pytest
+
+from test_web_browser_smoke import browser, _login_url, STATUS_MARK  # noqa: F401
+from test_web_watcher_card_browser import console, RUNNING, STOPPED  # noqa: F401
+
+sync_api = pytest.importorskip("playwright.sync_api")
+expect = sync_api.expect
+
+WAIT_MS = 30_000
+JOB_ID = "01MB2HWKXNBYQBWDFBWDVXRTG5"
+MINE = dict(RUNNING, owner="console", job_id=JOB_ID)
+JOB = {"job_id": JOB_ID, "admission_seq": "7", "nonce": "4df6a79f0666fa5f1dfa57ebf46d55dc",
+       "state_version": 4, "tool_id": "watcher", "kind": "service", "readonly": False,
+       "dry_run": False, "state": "running", "admitted_ms": 1, "updated_ms": 2,
+       "exit_code": None, "outcome": None, "stop_requested_ms": None}
+
+
+def _reply(body, status=200):
+    return {"status": status, "body": body}
+
+
+def _page(browser, session, script):
+    """Open the console with each stubbed route answered from *script*.
+
+    script maps (method, path suffix) to a list of replies, used in order; the
+    last one repeats, so a polling card keeps getting a stable answer. Returns
+    the page and the log of (method, suffix, request JSON) actually received."""
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    calls = []
+
+    def handler(suffix):
+        def handle(route):
+            method = route.request.method
+            body = route.request.post_data
+            calls.append((method, suffix, json.loads(body) if body else None))
+            queue = script.get((method, suffix))
+            if not queue:
+                return route.continue_()
+            reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            return route.fulfill(status=reply["status"], content_type="application/json",
+                                 headers={STATUS_MARK: "1"}, body=json.dumps(reply["body"]))
+        return handle
+    context.route("**/api/watcher", handler("/api/watcher"))
+    context.route("**/api/watcher/stop", handler("/api/watcher/stop"))
+    context.route(f"**/api/jobs/{JOB_ID}", handler("/api/jobs/id"))
+    page = context.new_page()
+    page.goto(_login_url(session))
+    return page, calls
+
+
+def _settled(page):
+    expect(page.locator("#watcher")).to_have_attribute("aria-busy", "false", timeout=WAIT_MS)
+    expect(page.locator("#watcher-refresh")).to_be_enabled(timeout=WAIT_MS)
+
+
+def _detail(job):
+    return _reply({"job": job, "events": [], "next_event": None})
+
+
+def test_stop_is_offered_for_the_consoles_own_watcher_and_sends_its_job_identity(console, browser):
+    """The whole everyday path: Running with Stop, click, Stopping, then Stopped."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(MINE), _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), _detail(asked)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Running")
+        stop = page.locator("#watcher-stop")
+        expect(stop).to_be_visible()
+        stop.click()
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        expect(page.locator("#watcher-stop-note")).to_contain_text("finishes the file it's working on")
+        expect(stop).to_be_hidden()
+        posts = [c for c in calls if c[0] == "POST"]
+        assert posts == [("POST", "/api/watcher/stop",
+                          {"job_id": JOB_ID, "nonce": JOB["nonce"], "state_version": 4})]
+        # No click needed: the card keeps checking while a stop is pending.
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+        expect(page.locator("#watcher-stop-note")).to_be_hidden()
+        expect(stop).to_be_hidden()
+    finally:
+        page.context.close()
+
+
+def test_a_watcher_started_elsewhere_gets_no_stop_and_no_job_read(console, browser):
+    page, calls = _page(browser, console, {("GET", "/api/watcher"): [_reply(RUNNING)]})
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Running")
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        assert all(c[1] == "/api/watcher" for c in calls)
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("error,status,text", [
+    ({"error": "WATCHER_GRACEFUL_STOP_REQUIRED", "message": "Started before graceful stop existed."}, 409,
+     "can't be stopped from the console: Started before graceful stop existed."),
+    ({"error": "STALE", "message": "Version moved."}, 409, "status changed while you clicked"),
+    ({"error": "INTERNAL", "message": "Disk unhappy."}, 500, "Couldn't ask the watcher to stop: Disk unhappy."),
+])
+def test_a_refused_stop_says_why_and_leaves_the_watcher_shown_running(console, browser, error, status, text):
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE)],
+        ("GET", "/api/jobs/id"): [_detail(JOB)],
+        ("POST", "/api/watcher/stop"): [_reply(error, status)],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-stop-error")).to_contain_text(text, timeout=WAIT_MS)
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Running")
+        expect(page.locator("#watcher-stop")).to_be_visible()
+        expect(page.locator("#watcher-stop")).to_be_enabled()
+    finally:
+        page.context.close()
+
+
+def test_stopping_survives_a_reload_and_says_when_it_is_slow(console, browser):
+    """Stopping comes from the job row, not page memory, and a long wait is
+    explained rather than left looking stuck."""
+    two_minutes_ago = int(time.time() * 1000) - 120_000
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE)],
+        ("GET", "/api/jobs/id"): [_detail(dict(JOB, stop_requested_ms=two_minutes_ago))],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Stopping")
+        expect(page.locator("#watcher-stop-note")).to_contain_text("taking longer than usual")
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        first = sum(c[1] == "/api/watcher" for c in calls)
+        page.wait_for_timeout(4000)
+        assert sum(c[1] == "/api/watcher" for c in calls) > first
+    finally:
+        page.context.close()
+
+
+def test_a_failed_check_mid_stop_keeps_checking(console, browser):
+    asked = dict(JOB, stop_requested_ms=int(time.time() * 1000))
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply({"error": "TOOL_UNAVAILABLE", "message": "Blip."}, 503),
+                                  _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(asked)],
+    })
+    try:
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
+        expect(page.locator("#watcher-state")).to_have_text("Unknown", timeout=WAIT_MS)
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+    finally:
+        page.context.close()
+
+
+def test_an_unconfirmed_job_points_to_recheck_instead_of_offering_stop(console, browser):
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(dict(MINE, state="unverified", pid=None))],
+        ("GET", "/api/jobs/id"): [_detail(dict(JOB, state="uncertain"))],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Can't confirm")
+        note = page.locator("#watcher-stop-note")
+        expect(note).to_contain_text("use Re-check to clear it")
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        note.get_by_role("button", name="Open job").click()
+        expect(page.locator("#jobs-status")).to_contain_text("Showing watcher", timeout=WAIT_MS)
+    finally:
+        page.context.close()
+
+
+def test_only_a_console_owner_reads_the_job_even_when_a_job_id_is_reported(console, browser):
+    """Ownership, not the presence of a job id, decides whether Stop is possible."""
+    page, calls = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(dict(MINE, owner="unverified"))],
+        ("GET", "/api/jobs/id"): [_detail(JOB)],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Running")
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        assert all(c[1] == "/api/watcher" for c in calls)
+    finally:
+        page.context.close()
+
+
+def test_a_stopped_watcher_reads_stopped_even_before_its_job_row_closes(console, browser):
+    """The watcher's own Stopped verdict wins over a job row that still says
+    running with a stop requested: no Stopping, and no second Stop offered."""
+    asked = dict(JOB, stop_requested_ms=int(time.time() * 1000))
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(dict(STOPPED, owner="console", job_id=JOB_ID))],
+        ("GET", "/api/jobs/id"): [_detail(asked)],
+    })
+    try:
+        _settled(page)
+        expect(page.locator("#watcher-state")).to_have_text("Stopped")
+        expect(page.locator("#watcher-stop")).to_be_hidden()
+        expect(page.locator("#watcher-stop-note")).to_be_hidden()
+    finally:
+        page.context.close()
