@@ -6,10 +6,12 @@ from .watcher_gate import binding_for
 
 
 def born_stop_evidence(store,row):
-    """Require bound intent, console delivery event and exact private signal bytes.
+    """Require bound intent and a recorded publication outcome for the born child.
 
-    Absence of this proof never means the watcher received no stop. Unattributed
-    signals and nonce temporary files remain uncertain, including in recovery.
+    Delivery needs its event and exact signal. No-dispatch needs the runner's
+    positive outcome event, not merely absence. Neither proves whether another
+    same-user process asked the watcher to stop. Unattributed signals and nonce
+    temporary files remain uncertain, including in recovery.
     Caller must separately own admission and prove native/log finality.
     """
     from .receipts import _read
@@ -32,6 +34,20 @@ def born_stop_evidence(store,row):
         intent=intents[0]
         delivered=db.execute("SELECT * FROM job_events WHERE job_id=? AND state_version=? "
             "AND event='operator_stop_delivered' LIMIT 2",(row['job_id'],intent['state_version'])).fetchall()
+        undelivered=db.execute("SELECT * FROM job_events WHERE job_id=? AND state_version=? "
+            "AND event='operator_stop_not_delivered' LIMIT 2",(row['job_id'],intent['state_version'])).fetchall()
+    if undelivered:
+        if (delivered or len(undelivered)!=1
+                or undelivered[0]['actor']!=f"runner:{row['runner_pid']}:{row['runner_created_at']}"
+                or undelivered[0]['at_ms']<intent['at_ms']
+                or undelivered[0]['details_json']!=_json({'outcome':'child_exited_before_dispatch'})):
+            raise JobRefused('RECEIPT_STOP_UNDELIVERED_MISMATCH')
+        if os.path.lexists(root/'stop.request'):
+            raise JobRefused('RECEIPT_STOP_UNDELIVERED_ARTIFACT')
+        return dict(intent_version=intent['state_version'],requested_ms=intent['at_ms'],
+            delivered_ms=None,delivery_event_seq=None,signal_sha256=None,
+            no_delivery_recorded_ms=undelivered[0]['at_ms'],
+            no_delivery_event_seq=undelivered[0]['event_seq'],publication_outcome='child_exited_before_dispatch')
     payload=_json(dict(producer='console-stop-v1',job_id=row['job_id'],nonce=row['nonce'],
         command_digest=row['command_digest'],runner_pid=row['runner_pid'],
         runner_created_at=row['runner_created_at'])).encode('utf-8')
