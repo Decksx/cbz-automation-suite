@@ -103,14 +103,14 @@ def test_arbitrary_row_movement_is_not_adopted(owner):
     assert not value.stop_launch.stop_file.exists()
 
 
-def test_delivered_child_settlement_cannot_publish_a_v1_receipt(owner,monkeypatch):
+def test_delivered_child_settlement_still_requires_real_native_proof(owner,monkeypatch):
     value,_,_,_=owner
     value.tick(); collect(value)
     monkeypatch.setattr(value,'_observe',lambda now:True)
-    def forbidden(*args,**kwargs): raise AssertionError('v1 receipt after Stop')
-    monkeypatch.setattr(r.receipts,'publish',forbidden)
     value.tick()
-    assert value.reason=='STOP_RECEIPT_PROTOCOL_REQUIRED' and value.io is None
+    collect(value)
+    assert value.reason=='PERSISTENCE_FAILED:publish:JobRefused'
+    assert not (value.stop_launch.stop_file.parent/'exit.json').exists()
     assert not value.terminal and not value.claim._closed
 
 
@@ -173,8 +173,10 @@ def test_nonrunning_wait_refresh_requires_recheck_even_without_intent(owner,monk
     assert not value.stop_launch.stop_file.exists()
 
 
-def test_natural_v3_exit_without_intent_publishes_a_real_v1_receipt(tmp_path):
+@pytest.mark.parametrize('mode',['no_intent','delivered','finalize_race','undelivered_exit'])
+def test_natural_v3_exit_publishes_a_real_bound_receipt(tmp_path,monkeypatch,mode):
     """A disposable Python module stands in for the watcher; all native/log proof is real."""
+    with_intent=mode=='delivered'
     from comic_automation.web import state_dir as sd, watcher_observer as w
     from comic_automation.web.jobs.launch_spec import FileSeal, LaunchSpec
     from comic_automation.web.jobs.store import JobStore, VerifiedRequest
@@ -211,14 +213,69 @@ def test_natural_v3_exit_without_intent_publishes_a_real_v1_receipt(tmp_path):
         assert value.io is not None and value.io.kind=='refresh'
         collect(value)
         assert value.stop_delivered is False and value.row['stop_requested_ms'] is None
+        if with_intent:
+            from comic_automation.web.jobs.stop_intent import record_stop_intent
+            record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='fixture')
+            value.next_refresh=0; value.tick(); collect(value)
+            assert value.stop_delivered is True and value.reason is None
+        running_snapshot=dict(value.row)
+        if mode=='undelivered_exit':
+            from comic_automation.web.jobs.stop_intent import record_stop_intent
+            record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='undelivered fixture')
+        if mode=='finalize_race':
+            from comic_automation.web.jobs.stop_intent import record_stop_intent
+            publish=r.receipts.publish
+            def accepted_after_publication(*args,**kwargs):
+                result=publish(*args,**kwargs)
+                record_stop_intent(store,row['job_id'],row['nonce'],value.version,actor='late fixture')
+                return result
+            monkeypatch.setattr(r.receipts,'publish',accepted_after_publication)
         (tmp_path/'release').touch()
+        if mode=='undelivered_exit':
+            # Natural exit and durable logs win before the runner next dispatches.
+            assert value.process.wait_root(30)==0
+            value.pump.reader.join(30); value.pump.writer.join(30)
+            assert not value.pump.reader.is_alive() and not value.pump.writer.is_alive()
         until(value,lambda:value.done,timeout=60)
+        if mode=='undelivered_exit':
+            assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
+            assert value.reason=='PERSISTENCE_FAILED:publish:JobRefused'
+            assert not value.stop_delivered
+            assert not (state.path/'jobs'/row['job_id']/'exit.json').exists()
+            assert not (state.path/'jobs'/row['job_id']/'stop.request').exists()
+            return  # requested=true, delivered=false remains unsupported in this slice
+        if mode=='finalize_race':
+            assert value.row['state']=='uncertain' and value.row['stop_requested_ms'] is not None
+            assert value.reason=='PERSISTENCE_FAILED:finalize:JobRefused'
+            receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
+            assert receipt['version']==1 and receipt['stop']=={'requested':False,'delivered':False}
+            with pytest.raises(JobRefused,match='^RECEIPT_STOP_DELIVERY_MISMATCH$'):
+                r.receipts.read_for_recovery(store,value.row,spec.outcome_mapper)
+            return  # published old receipt cannot erase the subsequently accepted intent
         assert value.row['state']=='succeeded' and value.reason is None
-        assert value.stop_delivered is False
+        assert value.stop_delivered is with_intent
         receipt=json.loads((state.path/'jobs'/row['job_id']/'exit.json').read_bytes())
-        assert receipt['version']==1 and receipt['stop']=={'requested':False,'delivered':False}
+        assert receipt['version']==(2 if with_intent else 1)
+        assert receipt['stop']=={'requested':with_intent,'delivered':with_intent}
+        if with_intent:
+            assert receipt['kind']=='child_exit' and receipt['state_identity']==list(store.identity)
+            assert receipt['stop_evidence']['intent_version']==running_snapshot['state_version']
+        recovered,_=r.receipts.read_for_recovery(store,running_snapshot,spec.outcome_mapper)
+        assert recovered==receipt  # bytes-only recovery validator, never native authority
+        if with_intent:
+            from comic_automation.web.jobs.store import _json
+            receipt_path=state.path/'jobs'/row['job_id']/'exit.json'
+            raw=receipt_path.read_bytes()
+            try:
+                for change in ({'stop':{'requested':False,'delivered':False}},
+                               {'state_identity':[1,1]},{'kind':'prebirth_stop'}):
+                    receipt_path.write_text(_json(dict(receipt,**change)),encoding='utf-8')
+                    with pytest.raises(JobRefused,match='^EXIT_RECEIPT_MISMATCH$'):
+                        r.receipts.read_for_recovery(store,running_snapshot,spec.outcome_mapper)
+            finally:
+                receipt_path.write_bytes(raw)
         assert receipt['logs']['complete'] and receipt['descendants']['active_processes']==0
-        assert not (state.path/'jobs'/row['job_id']/'stop.request').exists()
+        assert (state.path/'jobs'/row['job_id']/'stop.request').exists() is with_intent
     finally:
         (tmp_path/'release').touch()
         if value is not None: until(value,lambda:value.done,timeout=60)
