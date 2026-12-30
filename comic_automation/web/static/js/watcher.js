@@ -131,7 +131,10 @@ export function startWatcher({ announce, openJob } = {}) {
     stopButton.hidden = true;
     stopNote.hidden = true;
     stopNote.replaceChildren();
-    stopping = data !== null && job !== null && job.state === "running"
+    // Any job state but uncertain counts: the job can already have ended while
+    // /api/watcher still serves a cached "running" (up to 5 s old), and only
+    // the watcher's own Stopped ends the wait (connector P2 on #314).
+    stopping = data !== null && job !== null && job.state !== "uncertain"
       && job.stop_requested_ms != null && data.state !== "stopped";
     if (data === null || job === null) return;
     if (stopping) {
