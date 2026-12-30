@@ -201,6 +201,10 @@ export function startWatcher({ announce, openJob } = {}) {
         // Without a pending stop a failed read just hides Stop.
         const pendingId = job?.stop_requested_ms != null ? job.job_id : null;
         const read = await consoleJob(data, pendingId);
+        // A check overtaken by a newer one (say, Check now then Stop) must not
+        // touch the shared job: its read predates the stop (connector P2 on
+        // d2835fb). The render below is fenced the same way.
+        if (mine !== sequence) return;
         if (read !== undefined) job = read;
         else if (pendingId === null) job = null;
       }
