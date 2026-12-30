@@ -80,3 +80,41 @@ Base #311 merge 42e8020 and reviewed 1389b51 independently share tree
 (52678586817/52678592378), clean connector and no threads; board 300 is done.
 This resumes Stop work only after that fix-forward. Task 273 remains open and
 desktop deployment stays separately Claude-owned; no live process is changed.
+
+## Review follow-up — hive 9016
+
+The cleanup witness now synchronizes on the worker entering wait_closed or the
+receipt producer. It holds the real helper alive and requires the cleanup wait
+to be reached before any publication. The producer hook also requires the
+helper thread to have exited. Replacing cleanup with pass fails deterministically.
+
+Additional cases pin the setup-exception refusal, all four pre-existing artifact
+names, both explicit publication privacy checks, duplicate proof refusal and the
+producer's exact intent details. Direct validator cases cover duplicate/moved or
+malformed intent evidence, proof versions beyond the row, a digest-consistent v2
+seal or wrong classification, and a float ended_ms. Read proxies leave historical
+ledger events untouched; command-tamper cases modify only temporary fixture data.
+
+The proof details and receipt evidence now include pre_attempt_exception: the
+startup exception class name, or null for a direct producer call. Runner captures
+the name before its exception scope ends; it does not retain exception text.
+An unrelated OSError startup failure with accepted intent has a real receipt
+witness. The validator rejects an invalid diagnostic type.
+
+Fifteen follow-up controls are caught: cleanup, setup-except, artifact refusal
+(all four cases), each privacy check, duplicate proof, producer intent details,
+validator intent count/time/details, future intent generation, exception type,
+v2 policy, binding classification and integer ended_ms. These are process-local
+controls; no runtime source is rewritten. The baseline prebirth/v3/JobStore set
+passed 114 checks in 33.80 seconds before adding the unrelated-failure case.
+The final prebirth/native-runner/runner-receipts/start-gates set passes **180
+checks in 66.35 seconds**, including all **46** prebirth cases. No full local
+suite was run. Diff check passes.
+
+The first new command-tamper baseline correctly failed COMMAND_LEDGER_MISMATCH:
+it had updated digests but not seal_json/kind. The corrected witness updates all
+bound fixture fields and explicitly proves _command_document accepts the input
+before testing the policy guard. It then passes normally and fails its mutant.
+
+Fresh exact-head review, both CI events and a clean connector are required after
+this follow-up. Prior green results on 65c9ab1 do not certify the new head.
