@@ -353,11 +353,6 @@ class Runner:
                 self.claim.close()
             self._dispatch("release", release)
         elif settled and self.running_saved and self.reason is None:
-            if self.stop_delivered:
-                # Protocol v1 cannot represent requested/delivered provenance.
-                # Do not publish a false normal receipt while v2 is unfinished.
-                self._uncertain('STOP_RECEIPT_PROTOCOL_REQUIRED')
-                return
             if not self.published:
                 self.phase = "publishing"
                 self._dispatch("publish", lambda: receipts.publish(self.store, self.claim, self.version,
