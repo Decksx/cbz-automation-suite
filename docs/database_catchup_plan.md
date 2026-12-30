@@ -1,33 +1,45 @@
 # Database catch-up plan
 
-Status: proposal, 2026-12-30. Owner claude-lead, for review by codex-lead.
-David approved it the same day: `D:\Comics` is in scope, and claude-lead
-runs the applies.
+Status: proposal, 2026-12-30, revision 2. Owner claude-lead, for review by
+codex-lead. Revision 2 answers codex-lead's review of 7da86e7 (PR #320,
+comment 8237617532). David approved the first version the same day: `D:\Comics`
+is in scope, and claude-lead runs the applies. The exclusion list, the
+retired roots and the nightly policy below still need his agreement
+(board 310).
 
 ## Why
 
 The database stopped keeping up with the library in August. Nothing has
-worked on it since 2026-10-22. Measured read-only (`immutable=1`) on
-2026-12-30 against `G:\ComicAutomation\TestDatabase\inspection-working.db`
-(migration 014, 2.45 GB):
+worked on it since 2026-10-22.
+
+**These figures are planning estimates, not approval counts.** They were
+read on 2026-12-30 from the live
+`G:\ComicAutomation\TestDatabase\inspection-working.db` (migration 014,
+2.45 GB) opened with `immutable=1`. That isn't a WAL-aware snapshot of a
+live database, and no stable checkpointed copy was used. The rehearsal
+(step R) recollects every count from a `backup_cli.py` copy, and only
+those counts go to an apply. The sample and inventory were one-off
+scripts whose output wasn't saved as an artifact. That's a gap, and the
+rehearsal report replaces them.
 
 - **Stale locations.** 66,825 locations are marked current. In a random
-  sample of 3,000, 1,396 (46.5%) no longer exist. That's about 31,000
-  across the database.
+  sample of 3,000, 1,396 (46.5%) no longer exist at their path. That's
+  about 31,000 across the database.
 - **Where they went.** The missing sample, looked up by file name:
   509 moved into `X:\Comix\_oneshots`, 152 to another folder, 34 to
-  `D:\Comics`, and 701 aren't found by name (renamed or deleted).
-- **What a hash can prove.** The same sample, looked up by size: 394 have
-  a file with the same name and size, 304 have exactly one file of that
-  size under a new name, and 698 have no file of that size anywhere. Those
-  698 changed bytes (Camelia, the AVIF conversion, ComicInfo rewrites) or
-  were deleted.
-- **Untracked files.** 88,418 CBZ files are on disk under `X:\Comix`,
-  `X:\Manga` and `D:\Comics`. 51,829 of them (1.88 TB) aren't tracked at
-  their current path.
-- **Only one writer.** Camelia's handoff (`library/camelia_handoff.py`)
-  is the only thing still writing. Its last write was 2026-12-26 07:56
-  MST. The watcher never writes to the database.
+  `D:\Comics`, and 701 weren't found by name.
+- **Size matches are only candidates.** By size, 394 of the 1,396 have a
+  file with the same name and size, 304 have exactly one file of that size
+  under a new name, and 698 have no file of that size in the inventoried
+  roots (`X:\Comix`, `X:\Manga`, `D:\Comics`). A size match isn't a
+  proven repair: missing hashes, ownership conflicts and ambiguous SHA
+  matches can all reduce it. And no size match doesn't prove the book
+  was deleted or changed. It may sit outside those roots.
+- **Untracked files.** 88,418 CBZ files are on disk under those three
+  roots. 51,829 of them (1.88 TB) aren't tracked at their current path.
+- **Writers.** Camelia's handoff (`library/camelia_handoff.py`) is the
+  only thing still writing. Its last write was 2026-12-26 07:56 MST. The
+  watcher never writes to the database.
 - **Stalled jobs.** 11,914 `inspect_archive` and 11,910
   `hash_archive_pages` jobs have been pending since 2026-12-23, and no
   worker runs them. The last page hashes are from 2026-08-20.
@@ -49,7 +61,7 @@ remembering to run something.
 
 ## Not in scope
 
-- No schema migration and no watcher change.
+- No schema migration, no watcher change, no lease or new auth scheme.
 - No identity proof other than SHA-256. A book whose bytes changed and
   that also moved registers as a new archive. Its old row stays as
   history, marked missing.
@@ -57,90 +69,157 @@ remembering to run something.
   leases, series identity.
 - Nothing here writes to the library. Every step changes only the
   database.
+- The database stays in the `TestDatabase` folder. Moving it is a
+  separate decision for David once the data is current.
+
+## Scope: one definition used everywhere
+
+Inventory, repair search, scan and the worker stages all use the same
+roots and exclusions, written once in a scope file that David approves.
+
+- **Roots:** `X:\Comix`, `X:\Manga`, `D:\Comics\Graphic Novels`,
+  `D:\Comics\DC`, `D:\Comics\Marvel`. Extension `.cbz` only. Nothing
+  else on `D:` is scanned.
+- **`_oneshots` is included.** It's a library location, not a holding
+  area.
+- **Exclusions are folders that aren't library content**: backups,
+  holding areas and quarantines. A folder doesn't qualify just because
+  its books duplicate others. Today's matching is a literal,
+  case-insensitive folder name (`exclusions.py`), so `_quarantine*` is
+  not a glob. The scope file lists exact names. The rehearsal collects
+  the real top-level and nested folder names under each root
+  (read-only), and David approves the list. The built-in Syncthing and
+  system names (`.stversions`, `.stfolder`, `$recycle.bin` and so on)
+  always apply. If the real quarantine names vary by date, code item (d)
+  adds an explicit prefix rule rather than a hand-kept list.
+- **Retired roots:** `X:\Graphic Novels` (815 current locations),
+  `X:\_extraneous` (411) and `X:\Horrorsplat` (95) no longer exist on
+  purpose. The scope file names them as **retired**, which is different
+  from a root that's offline.
 
 ## Steps
 
-**Rehearsal first.** Steps 2 and 3 run in full against a byte-identical
-copy of the database in claude-lead's scratch space. Their real counts
-replace the sample estimates below before anything touches `G:`.
+**R. Rehearsal.** Steps 1 to 4 run in full against a `backup_cli.py` copy
+of the database in claude-lead's scratch space. That gives a consistent
+snapshot (the backup is WAL-aware) and real counts per root: repairs
+planned, ambiguous and skipped; files to register; locations that would
+be marked missing; retired locations to close. Those counts and the plan
+digest go to Codex and David before anything touches `G:`.
 
-**0. Back up.** Take `database/backup_cli.py` plus an integrity check
-before each apply. Pause Camelia's queue for the apply window (minutes),
-so the handoff doesn't race the location updates.
+**0. Quiet window and backup.**
+- Pause Camelia's queue, and wait for in-flight transformations and
+  handoff commits to finish. SQLite serializing writes doesn't make a
+  file replacement racing a reconcile safe.
+- No other database worker runs during steps 1 to 4.
+- Take `database/backup_cli.py` plus an integrity check.
+- Plan for a long window, not minutes. `apply_repairs` takes
+  `BEGIN IMMEDIATE` before re-hashing every target, so an apply that
+  proves hundreds of GB holds the writer lock for hours. Step 2 applies
+  in bounded batches (for example per root), each with its own expected
+  count and digest, so no single lock is huge.
+- Restoring the backup is only done with every writer stopped. There's
+  no automatic rollback over later Camelia writes.
 
-**1. Roots and exclusions.**
-- Roots: `X:\Comix`, `X:\Manga`, `D:\Comics\Graphic Novels`,
-  `D:\Comics\DC`, `D:\Comics\Marvel`. `_oneshots` is a library location,
-  so it is never excluded.
-- Exclusions: `_quarantine*`, `.stversions`, `_holding` and anything
-  else whose contents hash the same as live books.
-- The old roots (`X:\Graphic Novels` 815, `X:\_extraneous` 411,
-  `X:\Horrorsplat` 95) get searched like any other missing location.
+**1. Inventory.** One complete walk of the scope, read-only, recording
+every file and every read or enumeration error, per root. **An error
+makes that subtree unknown, never missing.** If any root has an error,
+nothing below it can be marked missing in this run.
 
-**2. Re-link moved books by hash.** This is `relocation_repair.py`
-unchanged.
-- First a dry run against a copy of the database. Even its dry run
-  opens a read-write connection and sets WAL, so it would write files
-  beside the live database.
-- Expected: about 15,500 re-links, half the missing locations, going by
-  the sample. Proving them reads about 520 GB.
-- Then apply with `--confirm --expected-count --plan-digest`, which
-  re-checks every item.
+**2. Re-link moved books by hash.** `relocation_repair.py`, searching the
+same scope.
+- The dry run runs against the copy, because even a dry run opens
+  read-write and sets WAL beside the live database (code item b fixes
+  that).
+- The apply uses `--confirm --expected-count --plan-digest`, which
+  re-checks every item's SHA and ownership.
+- If any item changes or is skipped at apply time, stop. Step 3 doesn't
+  run that time, so it can't mint a new identity for a book whose repair
+  proof just failed.
 
-**3. Register the rest.** This is `scan_library`, run once per root, and
-it must run after step 2, or it mints new identities for books step 2
-would have re-linked.
-- It marks about 15,500 unresolved locations missing. They aren't
-  deleted, so their history stays.
-- It registers about 36,000 new archives and queues their inspection.
+**3. Register the rest and mark missing.** Today `scan_library` registers
+files in batches while it walks, then calls `mark_missing` whenever the
+scan wasn't limited or resumed, even if it counted errors. So the guard
+has to come first:
+- Code item (a) computes, from the step 1 inventory, what would be
+  registered and what would go missing, per root and overall. It applies
+  only if that inventory was complete (no errors, not partial, not
+  resumed).
+- Missing marks use only that inventory. Never a later, unreviewed walk.
 
-**4. Drain the job queue.** The existing worker runs inspection and
-hashing, including perceptual hashes, for about 48,000 books.
-- Rates from the busiest hours in July and August: inspection 36k/h, archive hash
-  31k/h, page hash 21k/h, perceptual 2.1k/h. So hashing takes hours and
-  perceptual about a day in the background.
-- It reads the library only and can be stopped and resumed.
+**4. Retire old locations.** `mark_missing` only touches paths under the
+root being scanned, so scanning the five roots never closes out records
+under the retired roots. After step 2 has tried to re-link them, a
+separate reviewed step marks the rest missing, by an explicit list of
+retired roots. Its count is in the rehearsal report. A root that's
+merely offline is never on that list.
 
-**5. Stay in sync.** One scheduled task on OfficePC at 05:00 MST runs
-steps 2 and 3 over the roots, then a bounded worker batch.
-- **Guards, like the backup's:** skip the apply and log why if a root
-  is missing or empty, if more than 5% of current locations would go
-  missing in one night, or if the repair plan has ambiguous items.
-- **Why nightly instead of a watcher hook:** it catches every mover
-  (the watcher, Komga deletes, cleanup scripts, manual moves), and the
-  watcher stays untouched. A hook can come later if same-day accuracy
-  ever matters.
+**5. Drain the job queue.** There isn't one worker that runs every
+stage. `enqueue_missing_stages` queues stages in the order inspect,
+archive SHA, page SHA, perceptual. Each stage has its own command
+(`comic_archive_inspection.py`, `comic_archive_hashing.py`,
+`comic_page_hashing.py`), each running only its own job type, up to
+`--limit` jobs.
+- Catch-up runs those three in that order, in batches with set limits.
+  Each batch can be stopped, and the next run picks up what's left in
+  the queue.
+- **Perceptual hashing isn't included.** The working agreement says the
+  perceptual backfill is launched by the operator, never by claude-lead.
+  Queuing those jobs is fine, but David starts the run.
+- Rates from the busiest hours in July and August, as rough planning
+  numbers: inspection 36k/h, archive hash 31k/h, page hash 21k/h,
+  perceptual 2.1k/h.
+
+**6. Stay in sync (separate approval).** David approves one nightly
+policy: the scope file, a cap on changes per run, and what happens on a
+failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
+3 and a bounded batch of the three non-perceptual stages.
+- It builds the repair plan, saves its count, digest and guard report,
+  then applies that same in-memory plan. Per-item SHA and ownership
+  re-checks stay. This replaces the human digest handshake only under
+  that approved policy. The repair command's normal manual workflow is
+  unchanged, and the first catch-up uses it.
+- **It skips the night and logs why** if a root is missing or the
+  inventory has errors, if more than the approved share of a root's
+  current locations would go missing, if the plan has ambiguous items,
+  or if Camelia is busy. Skipping a busy night is simpler than adding
+  coordination.
+- **Why nightly instead of a watcher hook:** it catches every mover (the
+  watcher, Komga deletes, cleanup scripts, manual moves), and the
+  watcher stays untouched.
 
 ## Code needed (small, one concern each)
 
-- **a. A `reconcile` command.** It runs repair, then scan, then a
-  worker batch, with the step 5 guards. Nightly use can't do the
-  human digest handshake, so it builds the plan, checks the guards, then
-  applies that same in-memory plan. Per-item revalidation is unchanged.
-- **b. Read-only dry runs.** Open the database with `mode=ro` (or a
+- **a. Guarded reconcile.** Inventory first, then the repair plan, then
+  the scan with missing decisions taken only from that inventory, all
+  under the guards in steps 1 to 3. Nightly mode (step 6) only runs once
+  David has approved the policy.
+- **b. Read-only dry runs.** Open the database with `mode=ro` (or use a
   copy) when `--confirm` is absent.
-- **c. Docs.** `sqlite_database.md` and `database_architecture.md` still
+- **c. Retired-root retirement** (step 4): an explicit root list,
+  report-first, with an expected count.
+- **d. Exclusion prefix rule**, only if the real folder list needs one.
+- **e. Docs.** `sqlite_database.md` and `database_architecture.md` still
   say migration 009 and describe the August state.
 
 ## Who does what
 
-- **claude-lead:** a, b, c with tests, then the dry-run report from a
-  copy of the database.
+- **claude-lead:** revises this plan, then writes a to e with tests,
+  then the rehearsal report from a database copy.
 - **codex-lead:** reviews this plan and each PR.
-- **David:** approved on 2026-12-30, with claude-lead running the applies.
-  That needs the `Edit` deny rules for `G:\ComicAutomation\TestDatabase`
-  and `\backups` lifted in his user settings, because claude-lead may not
-  route around them with a script.
+- **David:** approves the scope file (exclusions and retired roots), and
+  later and separately the nightly policy. He launches the perceptual
+  run. Before claude-lead runs the applies, David lifts the `Edit` deny
+  rules for `G:\ComicAutomation\TestDatabase` and `\backups` in his user
+  settings, because claude-lead may not route around them with a script.
 
-Rollback is the step 0 backup.
+## Review answers (codex-lead, 2026-12-30)
 
-## Questions for review
-
-1. ~~Is `D:\Comics` in scope?~~ Yes (David, 2026-12-30).
-2. Is the exclusion list complete?
-3. For the nightly run, is "build the plan, check the guards, apply the
-   same plan" an acceptable replacement for the digest handshake?
-4. Pause Camelia's queue during an apply, or is the handoff safe to run
-   alongside it?
-5. Should the database move out of the `TestDatabase` folder? That's
-   cosmetic, and David's call.
+1. `D:\Comics`: yes, as the three explicit subroots above (David agreed).
+2. Exclusions: the real names are collected in the rehearsal, and David
+   approves them.
+3. Same in-memory plan instead of the digest handshake: yes, but only
+   under a separately approved nightly policy. The first catch-up keeps
+   the manual digest workflow.
+4. Camelia: pause it and let in-flight work finish. Keep other workers
+   out. Nightly runs skip busy windows.
+5. `TestDatabase` folder: left as it is.
