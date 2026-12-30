@@ -12,7 +12,7 @@ from ...database import dal
 from .store import JobRefused, validate_job_id
 
 _COLUMNS = ("admission_seq,job_id,nonce,state_version,tool_id,kind,readonly,dry_run,"
-            "state,admitted_ms,updated_ms,exit_code,outcome")
+            "state,admitted_ms,updated_ms,exit_code,outcome,stop_requested_ms")
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _KINDS = frozenset({'task', 'service'})
 _STATES = frozenset({'admitted', 'claimed', 'running', 'uncertain', 'admission_expired',
@@ -31,6 +31,7 @@ def _summary(row) -> dict:
             "readonly": bool(row["readonly"]), "dry_run": bool(row["dry_run"]),
             "state": row["state"] if row["state"] in _STATES else "unknown",
             "admitted_ms": row["admitted_ms"], "updated_ms": row["updated_ms"],
+            "stop_requested_ms": row["stop_requested_ms"],
             "exit_code": row["exit_code"],
             "outcome": row["outcome"] if row["outcome"] in {"succeeded", "failed", "stopped", "unknown"} else None}
 
