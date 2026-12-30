@@ -12,7 +12,7 @@ import time
 import pytest
 
 from test_web_browser_smoke import browser, _login_url, STATUS_MARK  # noqa: F401
-from test_web_watcher_card_browser import console, RUNNING, STOPPED  # noqa: F401
+from test_web_watcher_card_browser import console, RUNNING, STOPPED, UNAVAILABLE  # noqa: F401
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -206,6 +206,25 @@ def test_a_finished_job_behind_a_cached_running_answer_keeps_checking(console, b
         page.click("#watcher-stop")
         expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
         expect(page.locator("#watcher-stop")).to_be_hidden()
+        expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
+    finally:
+        page.context.close()
+
+
+def test_a_nondefinitive_answer_mid_stop_keeps_checking(console, browser):
+    """Connector P2 on bf8dc8b: a busy or timed-out observer answers 200 with
+    unknown/unverified and no job id. That must not drop the pending stop or
+    end the polling before the watcher reads Stopped."""
+    asked = dict(JOB, state_version=5, stop_requested_ms=int(time.time() * 1000))
+    page, _ = _page(browser, console, {
+        ("GET", "/api/watcher"): [_reply(MINE), _reply(MINE), _reply(UNAVAILABLE), _reply(STOPPED)],
+        ("GET", "/api/jobs/id"): [_detail(JOB), _detail(asked)],
+        ("POST", "/api/watcher/stop"): [_reply({"job": asked})],
+    })
+    try:
+        _settled(page)
+        page.click("#watcher-stop")
+        expect(page.locator("#watcher-state")).to_have_text("Stopping", timeout=WAIT_MS)
         expect(page.locator("#watcher-state")).to_have_text("Stopped", timeout=WAIT_MS)
     finally:
         page.context.close()
