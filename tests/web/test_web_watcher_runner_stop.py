@@ -178,6 +178,26 @@ def test_a_refresh_that_misses_the_lock_retries_instead_of_going_uncertain(owner
     assert value.store.events(value.claim.job_id) == events and not killed
 
 
+def test_a_miss_on_the_second_read_of_an_unchanged_row_also_retries(owner, monkeypatch):
+    """The refresh reads twice when the row hasn't moved: store.get, then the
+    claimed-row read. This pins the second handler; the first test only
+    reaches the first."""
+    value, clock, _, killed = owner
+    deliver(value)
+    events = value.store.events(value.claim.job_id)
+    with monkeypatch.context() as patch:
+        calls = busy_lock(value.store, patch, allow=1)  # store.get passes, the claimed-row read misses
+        refresh_at(value, clock, 1.)
+        assert calls[0] == 2
+        assert value.reason is None and value.phase == 'running'
+        assert value.refresh_deferred_since == 1.
+    assert value.store.events(value.claim.job_id) == events
+    refresh_at(value, clock, 2.)
+    assert value.reason is None and value.phase == 'running'
+    assert value.refresh_deferred_since is None
+    assert value.store.events(value.claim.job_id) == events and not killed
+
+
 def test_a_lock_missing_for_the_whole_budget_still_becomes_uncertainty(owner, monkeypatch):
     value, clock, _, killed = owner
     deliver(value)
