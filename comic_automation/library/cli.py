@@ -9,9 +9,15 @@ from pathlib import Path
 from typing import Sequence
 
 from comic_automation.database.connection import database_connection
+from comic_automation.database.read_guards import DatabaseChangedError, quick_check, read_consistent_snapshot
 from comic_automation.database.migrations import apply_migrations
 from comic_automation.library.discovery import discover_archives
-from comic_automation.library.repository import scan_library
+from comic_automation.library.repository import (
+    LibraryRepository,
+    _path_key,
+    missing_digest,
+    scan_library,
+)
 
 
 DEFAULT_MIGRATION_DIRECTORY = (
@@ -58,7 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Enumerate metadata without writing to SQLite.",
+        help=(
+            "Enumerate metadata without writing to SQLite. With an "
+            "existing database, also report what would be registered "
+            "and the digest of the locations that would be marked missing."
+        ),
+    )
+    parser.add_argument(
+        "--expected-missing-digest",
+        help=(
+            "The missing digest a --dry-run of this root reported. The "
+            "scan then marks missing only that exact set, or none."
+        ),
     )
     parser.add_argument(
         "--progress-every",
@@ -144,8 +161,11 @@ def run_dry_scan(
     limit: int | None,
     progress_every: int,
     excluded_directories: list[str] | None = None,
+    database: Path | None = None,
 ) -> dict:
     started = time.monotonic()
+    seen_path_keys: set[str] = set()
+    seen_paths: list[str] = []
     scanned = 0
     errors = 0
     excluded_directory_count = 0
@@ -174,6 +194,8 @@ def run_dry_scan(
             break
 
         scanned += 1
+        seen_paths.append(str(archive.path))
+        seen_path_keys.add(_path_key(archive.path))
 
         if scanned % progress_every == 0:
             print(
@@ -181,13 +203,60 @@ def run_dry_scan(
                 f"current={archive.path}"
             )
 
+    new = 0
+    missing = 0
+    planned_digest = None
+    missing_skipped = None
+    if database is not None and database.is_file():
+        # The plan a reviewer approves, computed the same way the live
+        # scan computes it, in one WAL-aware read (read-only, one deferred
+        # transaction, data_version before and after). Otherwise a commit
+        # between the "known" query and plan_missing could pair counts from
+        # two states and still issue a digest (connector P1 on 90764c2).
+        def read(connection):
+            repository = LibraryRepository(connection)
+            exact, keys = set(), set()
+            for (path,) in connection.execute("SELECT path FROM file_locations"):
+                exact.add(path)
+                keys.add(_path_key(path))
+            # New the way record_archive decides it: an untracked exact path
+            # is new unless it's a case-only rename of one tracked spelling.
+            # Only paths whose folded key is tracked need that lookup, which
+            # keeps the per-path query off the common case.
+            new = sum(
+                1 for path in seen_paths
+                if path not in exact
+                and (_path_key(path) not in keys or not repository.reuses_location(path))
+            )
+            return new, repository.plan_missing(
+                root,
+                seen_path_keys,
+                excluded_directories=excluded_directories,
+            )
+
+        try:
+            new, planned = read_consistent_snapshot(
+                database, read, context="dry-run plan", integrity_check=quick_check).result
+        except DatabaseChangedError as error:
+            # No digest means the real run can't apply missing marks from it.
+            print(f"Warning: {error}; no missing digest issued, run the dry run again.", file=sys.stderr)
+            planned, missing_skipped = [], "database_changed"
+        missing = len(planned)
+        if missing_skipped is None:
+            if limited:
+                missing_skipped = "limited"
+            elif errors:
+                missing_skipped = "errors"
+            else:
+                planned_digest = missing_digest(planned)
+
     return {
         "batch_id": None,
         "scanned": scanned,
-        "new": 0,
+        "new": new,
         "changed": 0,
         "unchanged": 0,
-        "missing": 0,
+        "missing": missing,
         "jobs_queued": 0,
         "errors": errors,
         "excluded_directories": excluded_directory_count,
@@ -195,6 +264,8 @@ def run_dry_scan(
         "limited": limited,
         "dry_run": True,
         "elapsed_seconds": time.monotonic() - started,
+        "missing_digest": planned_digest,
+        "missing_skipped": missing_skipped,
     }
 
 
@@ -211,6 +282,7 @@ def run_discovery(
     minimum_free_space_gb: float = 5.0,
     excluded_directories: list[str] | None = None,
     migration_directory: Path = DEFAULT_MIGRATION_DIRECTORY,
+    expected_missing_digest: str | None = None,
 ) -> int:
     preflight(
         root,
@@ -225,6 +297,7 @@ def run_discovery(
             limit=limit,
             progress_every=progress_every,
             excluded_directories=excluded_directories,
+            database=database,
         )
     else:
         def progress(scanned: int, path: Path) -> None:
@@ -247,6 +320,7 @@ def run_discovery(
                 limit=limit,
                 resume=resume,
                 progress_callback=progress,
+                expected_missing_digest=expected_missing_digest,
             )
 
         output = {
@@ -277,6 +351,15 @@ def run_discovery(
     print(f"Resumed:     {output['resumed']}")
     print(f"Limited:     {output['limited']}")
     print(f"Dry run:     {output.get('dry_run', False)}")
+    if output.get("missing_digest"):
+        print(f"Missing digest: {output['missing_digest']}")
+    if output.get("missing_skipped"):
+        print(f"Missing marks skipped: {output['missing_skipped']}")
+    if dry_run and output.get("missing_digest"):
+        print(
+            "To mark exactly these missing, rerun without --dry-run and "
+            f"with --expected-missing-digest {output['missing_digest']}"
+        )
     print(
         f"Elapsed:     {output['elapsed_seconds']:.2f} seconds"
     )
@@ -287,6 +370,9 @@ def run_discovery(
             f"JSON output: {json_output.resolve(strict=False)}"
         )
 
+    # A reviewed set that couldn't be applied is a failure for a runbook.
+    if expected_missing_digest is not None and output.get("missing_skipped"):
+        return 2
     return 0
 
 
@@ -308,6 +394,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.minimum_free_space_gb
             ),
             excluded_directories=args.exclude_directory,
+            expected_missing_digest=args.expected_missing_digest,
         )
     except Exception as exc:
         print(

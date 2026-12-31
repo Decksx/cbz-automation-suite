@@ -44,6 +44,10 @@ class DiscoverySummary:
     limited: bool = False
     dry_run: bool = False
     elapsed_seconds: float = 0.0
+    # The planned missing set's digest, and why no missing marks were made
+    # (limited, resumed, errors, digest mismatch), if none were.
+    missing_digest: str | None = None
+    missing_skipped: str | None = None
 
 
 def normalize_library_path(path: str | Path) -> Path:
