@@ -205,3 +205,16 @@ def test_index_status_reports_books_and_last_scan(tmp_path):
     status = tag_index.index_status(db)
     assert status["books"] == 2 and status["unreadable"] == 1
     assert status["last_scan"]["roots"] == [str(root)] and status["last_scan"]["seen"] == 2
+
+
+def test_index_status_lists_every_indexed_root_after_a_partial_update(tmp_path):
+    comix, manga = tmp_path / "Comix", tmp_path / "Manga"
+    make_book(comix / "a.cbz", tags="Color")
+    make_book(manga / "b.cbz", tags="Color")
+    db = tmp_path / "index.sqlite3"
+    update_index(db, [comix, manga])
+    update_index(db, [manga])  # Manga alone: Comix's books stay indexed
+
+    status = tag_index.index_status(db)
+    assert status["last_scan"]["roots"] == [str(manga)]
+    assert status["roots"] == sorted([str(comix), str(manga)]) and status["books"] == 2
