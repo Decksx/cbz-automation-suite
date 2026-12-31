@@ -76,6 +76,17 @@ def test_status_and_tag_suggestions(tmp_path):
     assert [(t["tag"], t["books"]) for t in tags] == [("Color", 3)]
 
 
+def test_status_lists_every_indexed_root_after_a_partial_update(tmp_path):
+    app, auth, _, comix, manga, database = _built(tmp_path)
+    update_index(database, [manga])  # Manga alone: Comix's books stay indexed
+
+    status = call(app, "GET", "/api/library/index", headers=auth).json
+    assert status["last_scan"]["roots"] == [str(manga)]
+    assert set(status["roots"]) == {str(comix), str(manga)}
+    res = call(app, "GET", f"/api/library/search?tag=color&root={comix}", headers=auth)
+    assert res.json["total"] == 2
+
+
 def test_bad_queries_are_refused(tmp_path):
     app, auth, _, _, _, _ = _built(tmp_path)
     outside = tmp_path / "Elsewhere"
