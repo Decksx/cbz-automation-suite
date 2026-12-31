@@ -1684,6 +1684,23 @@ def _same_volume(src: Path, dest_dir: Path) -> bool:
         return False
 
 
+def _rename_onto_reservation(src: Path, dest: Path) -> None:
+    """Rename *src* onto *dest*, the empty reservation this placement owns.
+
+    For a source on the same volume as *dest*. It's one step, so the name
+    goes from the empty reservation straight to the whole file.
+
+    ``shutil.move`` can't do that on Windows: ``os.rename`` refuses an
+    existing name, so it copied into the reservation instead (measured
+    2026-12-31; every same-volume landing since the reservations of
+    2026-11-09 was a full copy). A crash mid-copy then left a truncated
+    file under the final name. Cleanup leaves it, because it isn't empty,
+    and a retry kept it over the complete copy when the two sizes were
+    within REPLACEMENT_MIN_GAIN_BYTES.
+    """
+    os.replace(src, dest)
+
+
 def _land(src: Path, dest: Path) -> bool:
     """Move *src* to the free name *dest*. The caller owns *dest* (``_destination_lock``).
 
@@ -1701,7 +1718,7 @@ def _land(src: Path, dest: Path) -> bool:
     partial = _landing_path(dest)
     try:
         if _same_volume(src, dest.parent):
-            shutil.move(str(src), str(dest))
+            _rename_onto_reservation(src, dest)
         else:
             # Across volumes (the library on Tower) the copy goes to a hidden
             # partial name, is flushed, and replaces the reservation in one
@@ -1851,7 +1868,10 @@ def _settle_by_size(src: Path, dest: Path, label: str, series_dir: str) -> bool:
                   f"both copies kept, incoming left in place for the next pass.")
         return False
     try:
-        shutil.move(str(loser), str(target))
+        if _same_volume(loser, target.parent):
+            _rename_onto_reservation(loser, target)
+        else:
+            shutil.move(str(loser), str(target))
     except (OSError, shutil.Error) as e:
         if loser.exists():
             target.unlink(missing_ok=True)  # this placement's own reservation or partial copy
