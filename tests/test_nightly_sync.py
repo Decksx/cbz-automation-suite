@@ -173,8 +173,9 @@ def test_the_cap_is_checked_for_every_root_before_any_real_scan(night, tmp_path)
 
 def test_the_missing_cap_has_a_floor():
     config = ns.Config(database=Path("x"), backup_dir=Path("x"), report_dir=Path("x"))
-    assert ns.missing_cap(42049, config) == 420
-    assert ns.missing_cap(252, config) == 25
+    # Today's five roots: rounded to the nearest, floor 25 (board 314).
+    assert [ns.missing_cap(n, config) for n in (42049, 36101, 4962, 5087, 252)] == [420, 361, 50, 51, 25]
+    assert ns.missing_cap(2550, config) == 26  # a half rounds up
 
 
 def test_old_nightly_backups_are_pruned_to_the_newest_seven(night):
