@@ -34,7 +34,7 @@ export async function startLibrary({ announce } = {}) {
       showCommand(status.command);
       const pick = $("library-root");
       pick.replaceChildren(h("option", { value: "" }, "All indexed libraries"),
-        ...(scan?.roots || []).map((root) => h("option", { value: root }, root)));
+        ...(status.roots || []).map((root) => h("option", { value: root }, root)));
       $("library-form").hidden = false;
     } catch (err) {
       if (err.code === "INDEX_MISSING") {

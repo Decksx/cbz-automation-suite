@@ -78,3 +78,35 @@ def test_search_shows_counts_pages_and_plain_text_names(library_console, browser
     page.fill("#library-tags", "ai generated")
     page.click("#library-search")
     expect(page.locator("#library-count")).to_have_text("52 books match. Showing 1-52.")
+
+
+@pytest.fixture
+def two_library_console(tmp_path):
+    comix, manga = tmp_path / "Comix", tmp_path / "Manga"
+    _book(comix / "a.cbz", "Color")
+    _book(comix / "b.cbz", "Color")
+    _book(manga / "c.cbz", "Color")
+    state = private_dir(tmp_path / "web-console", f"[paths]\nlibrary = ['{comix}', '{manga}']\n")
+    database = state / "library" / "tag_index.sqlite3"
+    update_index(database, [comix, manga])
+    update_index(database, [manga])  # Manga alone: Comix's books stay indexed
+    proc = _start(state)
+    try:
+        yield _wait_for_session(state, proc), comix, manga
+    finally:
+        _reap(proc)
+
+
+def test_library_choices_keep_a_root_the_last_update_skipped(two_library_console, browser):  # noqa: F811
+    session, comix, manga = two_library_console
+    page = browser.new_context().new_page()
+    page.goto(_login_url(session))
+    expect = sync_api.expect
+    expect(page.locator("#library-status")).to_contain_text("3 books indexed")
+    expect(page.locator("#library-root option")).to_have_text(
+        ["All indexed libraries", *sorted([str(comix), str(manga)])])
+
+    page.select_option("#library-root", str(comix))
+    page.fill("#library-tags", "color")
+    page.click("#library-search")
+    expect(page.locator("#library-count")).to_have_text("2 books match. Showing 1-2.")
