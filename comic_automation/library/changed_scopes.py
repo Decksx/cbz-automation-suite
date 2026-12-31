@@ -149,7 +149,7 @@ def changed_scopes(database: str | Path, library_root: str | Path, *, batch_id: 
     identity = _root_identity(bound)
     root = normalize_library_path(library_root)
 
-    def read(connection) -> tuple[int, int, list[str]]:
+    def read(connection) -> tuple[int, int, list[str], int]:
         row = connection.execute(
             "SELECT source_path, status, details_json FROM source_batches WHERE id = ?", (batch_id,)).fetchone()
         if row is None:
@@ -174,15 +174,24 @@ def changed_scopes(database: str | Path, library_root: str | Path, *, batch_id: 
             raise ChangedScopesRefused(f"batch {batch_id} end marker is beyond the event log")
         upper = latest if since else end
         marks = ",".join("?" * len(EVENT_TYPES))
-        paths = [r[0] for r in connection.execute(
-            f"SELECT source_path FROM file_events WHERE id > ? AND id <= ? AND event_type IN ({marks})"
-            " AND source_path IS NOT NULL ORDER BY id", (start, upper, *EVENT_TYPES))]
-        return start, upper, paths
+        # A rename event's source_path is the old spelling; the folder that
+        # exists now is in destination_path (a case-only rename records only
+        # this event), so both are read or the renamed series is never planned.
+        paths, events = [], 0
+        for source, destination in connection.execute(
+                f"SELECT source_path, destination_path FROM file_events WHERE id > ? AND id <= ?"
+                f" AND event_type IN ({marks}) AND source_path IS NOT NULL ORDER BY id",
+                (start, upper, *EVENT_TYPES)):
+            events += 1
+            paths.append(source)
+            if destination is not None:
+                paths.append(destination)
+        return start, upper, paths, events
 
     try:
         # quick_check is passed as this module's binding so a test can
         # commit from another connection inside the guarded window.
-        start, upper, paths = read_consistent_snapshot(
+        start, upper, paths, events = read_consistent_snapshot(
             database, read, context="changed-series selection", integrity_check=quick_check).result
     except DatabaseChangedError as exc:
         raise ChangedScopesRefused("the catalog changed while the selection was read; run it again") from exc
@@ -209,5 +218,5 @@ def changed_scopes(database: str | Path, library_root: str | Path, *, batch_id: 
     if _root_identity(bound) != identity:
         raise ChangedScopesRefused("library root was replaced during the selection")
     return ChangedScopes(batch_id=batch_id, root=str(root), mode="since" if since else "batch",
-                         start_event_id=start, upper_event_id=upper, events=len(paths),
+                         start_event_id=start, upper_event_id=upper, events=events,
                          root_level=sorted(root_level, key=str.casefold), outside_root=outside, **groups)
