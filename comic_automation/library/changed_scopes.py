@@ -34,7 +34,7 @@ from comic_automation.database.read_guards import DatabaseChangedError, quick_ch
 from comic_automation.library.canonical_plan import require_plannable_root
 from comic_automation.library.discovery import normalize_library_path
 
-EVENT_TYPES = ("discovered", "changed", "restored", "missing")
+EVENT_TYPES = ("discovered", "changed", "restored", "missing", "renamed")
 
 
 class ChangedScopesRefused(ValueError):
