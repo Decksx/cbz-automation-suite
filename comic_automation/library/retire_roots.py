@@ -11,15 +11,22 @@ A root counts as gone only when its parent folder lists and the root
 isn't in it. An offline drive or an unreadable parent refuses instead,
 because a root that's merely offline must never be retired.
 
-Without ``--confirm`` the database is opened read-only and the counts are
-printed. ``--confirm`` needs one ``--expected ROOT=COUNT`` per root. The
-counts are taken again under the write lock, and any difference refuses
-with nothing changed. All roots are retired in one transaction.
+Without ``--confirm`` the report is one WAL-aware read (`read_consistent_snapshot`:
+read-only, one deferred transaction, ``data_version`` before and after), so
+a commit landing mid-report refuses it instead of mixing two states. It
+prints each root's count and one digest over every candidate location.
+``--confirm`` needs one ``--expected ROOT=COUNT`` per root plus that
+``--plan-digest``. The candidates are taken again under the write lock,
+and a different count or digest refuses with nothing changed: the same
+count with different rows is still a different plan. All roots are
+retired in one transaction.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import sqlite3
 import sys
@@ -27,8 +34,9 @@ from pathlib import Path
 from typing import Sequence
 
 from comic_automation.database.connection import database_connection
-from comic_automation.database.dal import connection_scope
+from comic_automation.database.read_guards import DatabaseChangedError, quick_check, read_consistent_snapshot
 from comic_automation.library.discovery import normalize_library_path
+from comic_automation.library.exclusions import normalize_excluded_directories, path_contains_excluded_directory
 from comic_automation.library.repository import LibraryRepository
 
 
@@ -54,19 +62,35 @@ def why_not_gone(root: str | Path) -> str | None:
     return None
 
 
-def current_under(connection: sqlite3.Connection, root: str | Path) -> int:
-    """Current locations under *root*, matched the way mark_missing matches."""
+def candidates(connection: sqlite3.Connection, root: str | Path) -> list[tuple[int, str]]:
+    """The current locations ``mark_missing(root, set())`` would retire, as (id, path).
+
+    Same eligibility as mark_missing, built-in exclusions included: a
+    location under ``.stversions`` is skipped there, so counting it here
+    made the reviewed count unappliable (connector P2 on 1682d52).
+    """
     library_root = normalize_library_path(root)
-    count = 0
-    for (path,) in connection.execute(
-        "SELECT path FROM file_locations WHERE is_current = 1"
+    exclusions = normalize_excluded_directories(None)
+    found = []
+    for location_id, path in connection.execute(
+        "SELECT id, path FROM file_locations WHERE is_current = 1 ORDER BY id"
     ):
+        location = normalize_library_path(path)
         try:
-            normalize_library_path(path).relative_to(library_root)
+            location.relative_to(library_root)
         except ValueError:
             continue
-        count += 1
-    return count
+        if path_contains_excluded_directory(location, library_root, excluded_directories=exclusions):
+            continue
+        found.append((location_id, path))
+    return found
+
+
+def plan_digest(plan: dict[str, list[tuple[int, str]]]) -> str:
+    """sha256 over every root's candidate rows, keyed by the normalized root."""
+    body = json.dumps({_key(root): rows for root, rows in sorted(plan.items(), key=lambda i: _key(i[0]))},
+                      sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def _parse_expected(values: Sequence[str]) -> dict[str, int]:
@@ -96,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--expected", action="append", default=[], metavar="ROOT=COUNT",
         help="with --confirm, the reviewed count for each root",
     )
+    parser.add_argument(
+        "--plan-digest", metavar="SHA256",
+        help="with --confirm, the digest the read-only report printed",
+    )
     return parser
 
 
@@ -118,12 +146,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     if not args.confirm:
-        with connection_scope(args.database, readonly=True) as connection:
-            counts = {root: current_under(connection, root) for root in roots}
-        for root, count in counts.items():
-            print(f"{root}: {count:,} current location(s) to retire")
+        try:
+            plan = read_consistent_snapshot(
+                args.database, lambda connection: {root: candidates(connection, root) for root in roots},
+                # This module's quick_check binding, so a test can commit
+                # from another connection inside the guarded window.
+                context="retirement report", integrity_check=quick_check).result
+        except DatabaseChangedError as error:
+            print(f"REFUSING: {error}. Run the report again.")
+            return 1
+        digest = plan_digest(plan)
+        for root, rows in plan.items():
+            print(f"{root}: {len(rows):,} current location(s) to retire")
+        print(f"Plan digest: {digest}")
         print("Read-only report. To apply, rerun with --confirm "
-              + " ".join(f'--expected "{root}={count}"' for root, count in counts.items()))
+              + " ".join(f'--expected "{root}={len(rows)}"' for root, rows in plan.items())
+              + f" --plan-digest {digest}")
         return 0
 
     try:
@@ -134,22 +172,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     if set(expected) != set(keys):
         print("REFUSING: --confirm needs exactly one --expected ROOT=COUNT per --root.")
         return 1
+    if not args.plan_digest:
+        print("REFUSING: --confirm needs the --plan-digest from the read-only report.")
+        return 1
 
     with database_connection(args.database) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
             # Taken again under the write lock: what's retired is exactly
             # what was reviewed, or nothing.
+            plan = {}
             for root in roots:
                 reason = why_not_gone(root)
                 if reason:
                     raise _Refused(f"{root}: {reason}")
-                count = current_under(connection, root)
-                if count != expected[_key(root)]:
+                plan[root] = candidates(connection, root)
+                if len(plan[root]) != expected[_key(root)]:
                     raise _Refused(
-                        f"{root} has {count} current location(s) now, "
+                        f"{root} has {len(plan[root])} current location(s) now, "
                         f"expected {expected[_key(root)]}"
                     )
+            if plan_digest(plan) != args.plan_digest:
+                raise _Refused("the candidate locations differ from the reviewed report")
             repository = LibraryRepository(connection)
             retired = {}
             for root in roots:
