@@ -158,6 +158,39 @@ def test_a_commit_during_the_dry_run_plan_gives_no_digest(scanned, tmp_path, mon
     assert (out["missing_digest"], out["missing_skipped"]) == (None, "database_changed")
 
 
+def _two_spellings(database: Path, library: Path) -> None:
+    """Track two spellings of one path; resolve() would fold them into one."""
+    with database_connection(database) as connection:
+        for spelling in ("ISSUE.cbz", "issue.CBZ"):
+            archive_id = connection.execute("INSERT INTO archive_files (file_size) VALUES (1)").lastrowid
+            connection.execute(
+                "INSERT INTO file_locations (archive_id, path, is_current, file_size, modified_time_ns)"
+                " VALUES (?, ?, 0, 1, 1)", (archive_id, str(library.resolve() / spelling)))
+
+
+@pytest.mark.parametrize("setup", ["ambiguous", "case_only_rename"])
+def test_the_dry_run_counts_new_files_the_way_the_live_scan_registers_them(tmp_path, setup):
+    """Connector P2 on 9f6971b: a folded-key match isn't always a known file.
+    With two tracked spellings record_archive can't pick one, so it registers
+    a new archive; a real case-only rename reuses the location. The dry
+    run's `new` must agree with the live scan either way."""
+    library, database = tmp_path / "library", tmp_path / "inventory.db"
+    if setup == "ambiguous":
+        _archive(library / "A.cbz")
+        assert _run(library, database, tmp_path)[0] == 0
+        _two_spellings(database, library)
+        _archive(library / "Issue.cbz")
+    else:
+        old = _archive(library / "Issue ch. 2.cbz")
+        assert _run(library, database, tmp_path)[0] == 0
+        old.rename(old.with_name("Issue Ch. 2.cbz"))
+
+    dry = _run(library, database, tmp_path, "--dry-run")[1]["new"]
+    live = _run(library, database, tmp_path)[1]["new"]
+
+    assert dry == live == (1 if setup == "ambiguous" else 0)
+
+
 def test_the_digest_names_the_set_not_its_order():
     a, b = (1, 10, r"X:\A.cbz"), (2, 20, r"X:\B.cbz")
     assert missing_digest([a, b]) == missing_digest([b, a])
