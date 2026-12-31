@@ -15,6 +15,23 @@ work goes into. `apps/cbz_gui.py` is the Tk launcher.
 The active workstream is the Version 1 perceptual-hash backfill. Read
 `docs/production_handoff_<latest>.md` for authoritative current state.
 
+## The web console has one user
+
+The console (`comic_automation/web`) runs on the operator's own PC, for
+the operator alone (hive #9025, 2026-12-30; repeated 2026-12-31). He
+knows what every tool does. Extra steps and checks only add complexity
+and development time, so don't build:
+
+- required previews, confirmation checkboxes, typed notes or "are you
+  sure" steps before an action;
+- security, privacy or tamper-resistance hardening;
+- proof protocols for rare races. A visible state he can clear is enough.
+
+Checks that protect library data still apply: no half-written or lost
+CBZ files, quarantine rather than delete, and the guarded-operation rules
+below. A new check that isn't one of those is left out unless the
+operator asks for it.
+
 ## Operator-only actions
 
 **The perceptual-hash backfill is launched by the operator, never by
@@ -22,14 +39,27 @@ you.** Do not enqueue a batch, start a worker, or run the guarded batch
 runner against production. You may read, propose, and prepare the
 preflight; the launch itself is the operator's.
 
-**These are off limits unless the operator explicitly asks in the current
-session:**
+**Standing access (operator, hive #9428, 2026-12-31).** Both leads
+(claude-lead and codex-lead) always have permission to read, edit, modify
+and remove anything in:
 
 - `G:\ComicAutomation\` — production database, protected backups, run logs
-- `X:\` — live Komga library
+- `C:\git\`
+- `X:\Comix` and `X:\Manga` — live Komga library
+
+Don't ask the operator again for access to these. Access isn't the same
+as approval: the guarded-operation rules below (dry run first, backup
+before apply, report-first with an expected count and digest, quarantine
+instead of delete, cross-lead review) still apply to every change, and
+the perceptual-hash rule above is unchanged.
+
+**Still off limits unless the operator explicitly asks in the current
+session:**
+
+- the rest of `X:\` (anything outside `X:\Comix` and `X:\Manga`)
 - `\\tower\` — SMB comic library
 
-Explicit permission is per-request and does not carry forward. Test
+That permission is per-request and does not carry forward. Test
 fixtures and tmpdirs are the default target for anything that writes.
 
 ## Guarded-operation rules

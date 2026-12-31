@@ -49,6 +49,18 @@ class JobObservation:
     error: int | None = None
 
 
+@dataclass(frozen=True)
+class MembershipObservation:
+    """Read-only exact-child membership: member, not_member, gone or unknown.
+
+    A point observation is not a ledger/root/scan binding or control capability.
+    Callers must still fence their candidate generation and recheck the root.
+    """
+    state: str
+    identity: ProcessIdentity | None = None
+    error: int | None = None
+
+
 def job_name(job_id: str) -> str:
     """Return the one case-sensitive Local namespace name for a canonical job ID."""
     return "Local\\cbz-console-" + validate_job_id(job_id)
@@ -107,6 +119,7 @@ if os.name == "nt":
         "CloseHandle": ([W.HANDLE], W.BOOL),
         "CreateJobObjectW": ([C.POINTER(_SA), W.LPCWSTR], W.HANDLE),
         "OpenJobObjectW": ([W.DWORD, W.BOOL, W.LPCWSTR], W.HANDLE),
+        "IsProcessInJob": ([W.HANDLE, W.HANDLE, C.POINTER(W.BOOL)], W.BOOL),
         "SetInformationJobObject": ([W.HANDLE, C.c_int, C.c_void_p, W.DWORD], W.BOOL),
         "QueryInformationJobObject": ([W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.c_void_p], W.BOOL),
         "TerminateJobObject": ([W.HANDLE, W.UINT], W.BOOL),
@@ -240,6 +253,56 @@ def observe_job(job_id: str, expected_session: int) -> JobObservation:
             owner.close()
     except NativeLaunchError as exc:
         return JobObservation("unknown", error=exc.code)
+
+
+def observe_membership(job_id: str, expected: ProcessIdentity) -> MembershipObservation:
+    """Prove this exact live child belongs to the named same-session native job.
+
+    Use only query/synchronize rights and close both query handles before
+    returning. Never pass NULL to IsProcessInJob: that tests *any* job, not
+    this candidate's job. Recheck identity and liveness after membership so
+    an exit during observation cannot publish member. No accounting-count,
+    PID-only or process-control fallback exists. Run inside the bounded worker.
+    """
+    _windows()
+    expected.validate()
+    name = job_name(job_id)
+    try:
+        if _session(os.getpid()) != expected.session_id:
+            return MembershipObservation("unknown")
+        handle = _kernel.OpenProcess(0x1000 | 0x100000, False, expected.pid)
+        if not handle:
+            error = C.get_last_error()
+            return MembershipObservation("gone" if error == 87 else "unknown", error=error)
+        process = _Handle(handle)
+        try:
+            actual = _identity(handle)
+            if actual != expected:
+                return MembershipObservation("gone" if actual.created_at != expected.created_at else "unknown", actual)
+            status = _kernel.WaitForSingleObject(handle, 0)
+            if status != 258:
+                return MembershipObservation("gone" if status == 0 else "unknown", actual)
+            job_handle = _kernel.OpenJobObjectW(0x4, False, name)
+            if not job_handle:
+                return MembershipObservation("unknown", actual, C.get_last_error())
+            job = _Handle(job_handle)
+            try:
+                member = W.BOOL()
+                _require(_kernel.IsProcessInJob(handle, job_handle, C.byref(member)), "IsProcessInJob")
+                if not member.value:
+                    return MembershipObservation("not_member", actual)
+                if _identity(handle) != expected:
+                    return MembershipObservation("unknown")
+                status = _kernel.WaitForSingleObject(handle, 0)
+                if status != 258:
+                    return MembershipObservation("gone" if status == 0 else "unknown", actual)
+                return MembershipObservation("member", actual)
+            finally:
+                job.close()
+        finally:
+            process.close()
+    except NativeLaunchError as exc:
+        return MembershipObservation("unknown", error=exc.code)
 
 
 @dataclass

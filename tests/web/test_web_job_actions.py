@@ -146,13 +146,26 @@ def test_bad_direct_action_refuses_before_storage(ledger, monkeypatch, field, va
         actions.JobActions(store).stop('0'*26, **args)
 
 
-@pytest.mark.parametrize('method', ['recheck', 'acknowledge'])
-@pytest.mark.parametrize('note', ['', ' ', None, True, 'x'*4097, '\0', '\ud800'])
+@pytest.mark.parametrize('method,note', [(m, n) for m in ('recheck', 'acknowledge')
+                                         for n in (None, True, 'x'*4097, '\0', '\ud800')]
+                         + [('acknowledge', ''), ('acknowledge', ' ')])
 def test_note_is_required_bounded_and_encodable_before_storage(ledger, monkeypatch, method, note):
+    """A saved note needs text; a recheck's note may be blank (next test)."""
     _, store, _ = ledger
     monkeypatch.setattr(store, '_home', lambda **kw: pytest.fail('invalid note reached storage'))
     with pytest.raises(JobRefused, match='INVALID_JOB_ACTION'):
         getattr(actions.JobActions(store), method)('0'*26, 'a'*32, 1, actor='operator', note=note)
+
+
+@pytest.mark.parametrize('note', ['', '   '])
+def test_a_recheck_with_a_blank_note_records_the_default(ledger, dead, monkeypatch, note):
+    _, store, _ = ledger
+    row = unrecorded(store)
+    monkeypatch.setattr(win32, 'observe_job', lambda *args: win32.JobObservation('absent', None, error=5))
+    result = actions.JobActions(store).recheck(row['job_id'], row['nonce'], 3, actor='David', note=note)
+    assert result['job']['state'] == 'lost'
+    event = store.events(row['job_id'])[-1]
+    assert json.loads(event['details_json'])['note'] == actions.RECHECK_DEFAULT_NOTE
 
 
 def test_acknowledgement_is_private_note_only_and_never_releases_uncertainty(ledger):

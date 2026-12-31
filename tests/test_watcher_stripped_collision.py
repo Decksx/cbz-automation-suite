@@ -27,6 +27,7 @@ import pytest
 from comic_automation.series_resolver import SeriesResolver
 from scripts import cbz_core
 from scripts import cbz_watcher as watcher
+from watcher_moves import patch_moves
 
 # More than REPLACEMENT_MIN_GAIN_BYTES over the 100-byte existing page, so
 # without the guard keep-the-larger would replace the existing archive.
@@ -645,16 +646,15 @@ def test_a_failed_sibling_move_keeps_the_held_tag_for_the_retry(env, monkeypatch
     so the retry holds it again and lands the sibling."""
     existing, existing_bytes, arrival = _seed_collision(env)
     _make_cbz(arrival / "Solo Leveling ch. 5 (s2).cbz", 80, b"\3")
-    real_move = watcher.shutil.move
     failures = []
 
-    def failing_move(src, dest, *args, **kwargs):
+    def failing_move(src, dest, real_move):
         if Path(src).name == "Solo Leveling ch. 5 (s2).cbz" and not failures:
             failures.append(src)
             raise PermissionError("injected: sibling locked")
-        return real_move(src, dest, *args, **kwargs)
+        return real_move(src, dest)
 
-    monkeypatch.setattr(watcher.shutil, "move", failing_move)
+    patch_moves(monkeypatch, failing_move)
     with caplog.at_level("INFO"):
         watcher.process_and_move_directory(arrival)
     assert failures

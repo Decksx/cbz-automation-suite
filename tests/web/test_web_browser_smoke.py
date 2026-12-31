@@ -13,10 +13,12 @@ downloaded.
 from __future__ import annotations
 
 import getpass
+import importlib.metadata
 import json
 import os
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import pytest
 from browser_evidence import evidence_for, launch_summary
@@ -103,6 +105,23 @@ def browser(request, monkeypatch):
             b.close()
 
 
+def _playwright_pin_hint() -> str:
+    """The installed and pinned Playwright, for a failure that's really the install.
+
+    The TcpPortRandomizationWin mitigation comes from Playwright's own default
+    launch flags, not from this suite, so an older Playwright on a developer
+    PC fails here while CI passes. A bare ``assert False`` didn't say that
+    (it took 1.48.0 against the 1.65.1 pin to find out, 2026-12-31).
+    """
+    pins = Path(__file__).resolve().parents[2] / ".github" / "requirements-ci.txt"
+    pinned = next((line.split("==", 1)[1].strip() for line in pins.read_text(encoding="utf-8").splitlines()
+                   if line.startswith("playwright==")), "no pin found")
+    return (f"Edge was launched without TcpPortRandomizationWin in --disable-features. Installed "
+            f"Playwright is {importlib.metadata.version('playwright')}; CI pins {pinned} "
+            f"(.github/requirements-ci.txt), whose default flags include it. If those differ, install "
+            f"the pin: python -m pip install -r .github/requirements-ci.txt")
+
+
 def test_installed_browser_keeps_upstream_network_and_security_defaults(browser, request):
     """Inspect the real launch, so an obsolete CI pin fails before more retries."""
     summary = evidence_for(request).browser
@@ -110,7 +129,7 @@ def test_installed_browser_keeps_upstream_network_and_security_defaults(browser,
     assert summary['https_upgrades_disabled']
     assert not summary['web_security_disabled']
     if os.name == 'nt':
-        assert summary['tcp_randomization_disabled']
+        assert summary['tcp_randomization_disabled'], _playwright_pin_hint()
 
 
 _SW_PAGE = b"""<!doctype html><script>

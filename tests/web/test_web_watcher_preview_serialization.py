@@ -29,7 +29,7 @@ def test_response_is_encoded_in_worker_and_matches_internal_seal(fixture, monkey
     assert dto['watch_folder'] == str(source.parents[2]/'intake')
     assert dto['stop'] == json.loads(schema.read_bytes())['stop']
     assert dto['effects'] == ['service'] and dto['dry_run'] is False and dto['readonly'] is False
-    assert result.preview.request.seal['version'] == 2 and calls
+    assert result.preview.request.seal['version'] == 3 and calls
     assert obs._cache is None
     # Decoding/digest verification here is test-only; future HTTP sends bytes.
     monkeypatch.setattr(lr, '_json', encode)

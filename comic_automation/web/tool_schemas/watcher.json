@@ -11,7 +11,7 @@
   "stop": {
     "mode": "wait",
     "gate": "M6c-owned-graceful-stop",
-    "reason": "A console-started watcher can't be stopped from the console until M6c adds its owned graceful stop. Closing the console doesn't stop it either, including with the Stop CBZ Console desktop shortcut."
+    "reason": "Use Stop watcher on the Watcher card to finish current work and exit. Closing the console doesn't stop it either, including with the Stop CBZ Console desktop shortcut."
   },
   "exit_codes": {"0": "stopped", "3": "another watcher already holds the instance lock", "4": "shutdown failed"},
   "params": [
@@ -54,6 +54,9 @@
      "emit": {"style": "option", "flag": "--ai-decensor-archive-dir"}},
     {"key": "ai_decensor_reprocess", "type": "bool", "default": false, "group": "decensor",
      "when": {"ai_decensor": true}, "label": "Reprocess even if selected methods were already applied",
-     "emit": {"style": "flag", "flag": "--ai-decensor-reprocess"}}
+     "emit": {"style": "flag", "flag": "--ai-decensor-reprocess"}},
+    {"key": "number_style_registry", "type": "fixed", "source": "naming.number_style_registry",
+     "label": "Media naming registry (from console configuration)",
+     "emit": {"style": "option", "flag": "--number-style-registry"}}
   ]
 }

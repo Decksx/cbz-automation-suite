@@ -98,7 +98,7 @@ def test_stream_replay_metadata_and_fenced_actions(jobs_console, browser):
         sync_api.expect(page.locator("#job-facts")).to_contain_text("uncertain")
         sync_api.expect(page.get_by_role("button", name="Cancel before start", exact=True)).to_be_disabled()
         recheck = page.get_by_role("button", name="Recheck uncertain job", exact=True)
-        sync_api.expect(recheck).to_be_disabled()
+        sync_api.expect(recheck).to_be_enabled()  # a note is optional
         page.get_by_label("Operator note").fill("Please recheck termination evidence")
         recheck.click()
         sync_api.expect(page.locator("#jobs-notice")).to_contain_text("The job changed")

@@ -5,6 +5,8 @@ reconstructed command and hashes the interpreter, source and registry again
 before birth. M6b's watcher-only v2 seal also binds physical root identity;
 that binding is not fresh absence evidence or permission to launch. The
 accepted check-to-import window remains open.
+M6c's unselected v3 seal adds a fixed stop-file derivation policy; it does not
+itself derive launch argv, deliver intent or enable a public Stop control.
 """
 from __future__ import annotations
 
@@ -73,15 +75,45 @@ class WatcherStartBinding:
 
 
 @dataclass(frozen=True)
+class WatcherStopBinding:
+    """Fixed job-relative cooperation signal, never a caller-selected path."""
+    version: int = 1
+    policy: str = "job-stop-file-v1"
+    relative_path: str = "stop.request"
+
+    def __post_init__(self):
+        self._validate()
+
+    def _validate(self):
+        if (type(self.version) is not int or self.version != 1
+                or type(self.policy) is not str or self.policy != "job-stop-file-v1"
+                or type(self.relative_path) is not str or self.relative_path != "stop.request"):
+            raise JobRefused("INVALID_WATCHER_STOP_BINDING")
+
+    def document(self) -> dict:
+        """Return the exact versioned policy member without filesystem work."""
+        self._validate()
+        return dict(version=self.version, policy=self.policy, relative_path=self.relative_path)
+
+    @classmethod
+    def from_document(cls, document) -> WatcherStopBinding:
+        """Decode only the fixed shape; decoding grants no stop authority."""
+        if type(document) is not dict or set(document) != {"version", "policy", "relative_path"}:
+            raise JobRefused("INVALID_WATCHER_STOP_BINDING")
+        return cls(**document)
+
+
+@dataclass(frozen=True)
 class LaunchSpec:
     """Trusted registry output, never deserialized from an immutable command.
 
     The command contains only seal_document(), not executable launch authority.
-    Only wait-for-natural-exit stop policy is implemented here; M4 must supply
-    an accepted interruption gate before any user-requested stop is delivered.
+    A v3 watcher may describe graceful policy, but runner delivery and public
+    activation remain separate. Existing producers continue to use wait policy.
     outcome_id binds the registry's mapper identity into the immutable seal.
     A typed watcher_start adds the v2 root binding and requires the canonical
-    watcher invocation/mapper. All other specs retain the exact v1 wire shape.
+    watcher invocation/mapper. A typed watcher_stop adds the v3 graceful-policy
+    member. Other specs retain the exact v1 wire shape.
     """
     executable: Path
     arguments: tuple[str, ...]
@@ -92,6 +124,7 @@ class LaunchSpec:
     outcome_mapper: Callable[[int], str]
     stop_policy: str = "wait"
     watcher_start: WatcherStartBinding | None = None
+    watcher_stop: WatcherStopBinding | None = None
 
     def __post_init__(self):
         # Freeze the explicit environment so a registry-owned mutable dictionary
@@ -115,7 +148,8 @@ class LaunchSpec:
                 or {f.role for f in self.files} != {"interpreter", "source", "registry"}
                 or next(f.path for f in self.files if f.role == "interpreter") != self.executable
                 or not isinstance(self.outcome_id, str) or not 1 <= len(self.outcome_id) <= 256
-                or not callable(self.outcome_mapper) or self.stop_policy != "wait"):
+                or not callable(self.outcome_mapper)
+                or self.stop_policy not in ("wait", "watcher-graceful-v1")):
             raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
         watcher = self.arguments[:4] == ("-X", "utf8", "-m", "scripts.cbz_watcher")
         if self.watcher_start is None:
@@ -124,12 +158,27 @@ class LaunchSpec:
         elif (type(self.watcher_start) is not WatcherStartBinding or not watcher
                 or self.outcome_id != "watcher-exit-v1"):
             raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
+        if self.watcher_stop is None:
+            if self.stop_policy != "wait":
+                raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
+        else:
+            if (type(self.watcher_stop) is not WatcherStopBinding or self.watcher_start is None
+                    or self.stop_policy != "watcher-graceful-v1"):
+                raise JobRefused("INVALID_TRUSTED_LAUNCH_SPEC")
+            self.watcher_stop.document()
+            # The runner will derive exactly one pair. Reject even argparse's
+            # abbreviated/equals spelling in the sealed setting argv.
+            if any(a.startswith("--") and "--stop-file".startswith(a.split("=", 1)[0])
+                   for a in self.arguments):
+                raise JobRefused("WATCHER_STOP_ARGUMENT_NOT_ALLOWED")
         document = dict(version=1, executable=str(self.executable), arguments=list(self.arguments),
             cwd=str(self.cwd), environment=dict(self.environment), stop_policy=self.stop_policy,
             outcome_id=self.outcome_id, files=[dict(role=f.role, path=str(f.path), sha256=f.sha256)
                                              for f in sorted(self.files, key=lambda f: f.role)])
         if self.watcher_start is not None:
             document.update(version=2, watcher_start=self.watcher_start.document())
+        if self.watcher_stop is not None:
+            document.update(version=3, watcher_stop=self.watcher_stop.document())
         return document
 
     def validate(self, command: dict) -> None:
