@@ -455,6 +455,20 @@ class LibraryRepository:
         )
         return "changed", queued
 
+    def reuses_location(self, path_text: str) -> bool:
+        """Whether ``record_archive`` would reuse a tracked location for *path_text*.
+
+        True for the exact path or a case-only rename of exactly one tracked
+        spelling; False means it would register a new archive. Read only, so
+        a dry run can count new files by the same rules as the live scan
+        (connector P2 on 9f6971b): a case-folded match alone isn't enough
+        when two distinct files share a key or two spellings are tracked.
+        """
+        exact = self.connection.execute(
+            "SELECT 1 FROM file_locations WHERE path = ?", (path_text,)
+        ).fetchone()
+        return exact is not None or self._case_only_rename_source(path_text) is not None
+
     def _case_only_rename_source(self, path_text: str) -> sqlite3.Row | None:
         """The location a case-only rename left behind, if exactly one did.
 
