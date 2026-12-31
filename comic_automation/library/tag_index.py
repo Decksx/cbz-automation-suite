@@ -373,13 +373,16 @@ def _like_escape(text: str) -> str:
 
 
 def index_status(database: str | Path) -> dict:
-    """How fresh the index is: book count and the last finished scan.
+    """How fresh the index is: book count, indexed roots and the last finished scan.
 
+    ``roots`` lists every root that has books in the index. It isn't the last
+    scan's roots: an update of one root keeps the others' books.
     Raises ``FileNotFoundError`` when no index has been built at this path.
     """
     db = connect(database, readonly=True)
     try:
         books = db.execute("SELECT COUNT(*) FROM books").fetchone()[0]
+        roots = [row[0] for row in db.execute("SELECT DISTINCT root FROM books ORDER BY root")]
         errors = db.execute("SELECT COUNT(*) FROM books WHERE status='error'").fetchone()[0]
         last = db.execute(
             """SELECT finished_at, roots, seen, added, updated, removed, errors, unstable
@@ -390,6 +393,7 @@ def index_status(database: str | Path) -> dict:
     return {
         "books": books,
         "unreadable": errors,
+        "roots": roots,
         "last_scan": ({**dict(last), "roots": json.loads(last["roots"])} if last else None),
     }
 
