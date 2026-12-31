@@ -281,7 +281,6 @@ def test_the_watch_folder_is_shown_as_text_and_never_sent_back(watcher_page):
     expect(page.locator("#tool-watch-folder")).to_have_text(folder, timeout=SERVER_WORK_MS)
     expect(page.locator("#tool-watch-folder-row")).to_be_visible()
     assert page.locator("#tool-watch-folder b").count() == 0
-    page.check("#tool-confirm")
     page.click("#tool-run")
     expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
     assert len(runs) == 1 and set(runs[0]) == {"params", "seal_digest", "confirm_normal_run"}
@@ -294,16 +293,15 @@ def test_the_watch_folder_is_shown_as_text_and_never_sent_back(watcher_page):
     (409, "INCOMPATIBLE", "The job was not started."),
     (409, "LAUNCH_ENVIRONMENT", "The job was not started."),
     (409, "CONFIRMATION_REQUIRED", "The job was not started."),
-    (409, "PREVIEW_STALE", "Preview again before running."),
+    (409, "PREVIEW_STALE", "The job was not started."),
     (503, "TOOL_UNAVAILABLE", "Job state unknown."),
 ])
-def test_a_start_refusal_spends_the_preview_and_is_never_resubmitted(watcher_page, status, code, said):
+def test_a_start_refusal_is_reported_and_never_resent_by_itself(watcher_page, status, code, said):
     """The contract's split Start refusals (M6b "HTTP and form contract"). A
     409 is a refusal before admission, so it reads as not started. A 503 may
     follow an admission or spawn, so it must not claim the job never existed.
-    Either way the preview is spent: a second click, even one dispatched past
-    the disabled button, sends nothing, because a second Start could admit a
-    second watcher."""
+    The page never resends a Start on its own. Another click is a new Start,
+    and the server refuses a second watcher itself (WATCHER_RUNNING)."""
     page, sent = watcher_page
     runs = []
 
@@ -311,8 +309,6 @@ def test_a_start_refusal_spends_the_preview_and_is_never_resubmitted(watcher_pag
         runs.append(route.request.post_data_json)
         _json(route, {"error": code, "message": f"fixture {code}", "details": {}}, status=status)
     page.route("**/api/tools/watcher/runs", run)
-    _preview(page, sent)
-    page.check("#tool-confirm")
     page.click("#tool-run")
     expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
     expect(page.locator("#tools-status")).to_have_text(said)
@@ -320,22 +316,18 @@ def test_a_start_refusal_spends_the_preview_and_is_never_resubmitted(watcher_pag
         expect(page.locator("#tools-notice")).to_contain_text("may or may not have started")
     else:
         expect(page.locator("#tools-notice")).to_have_text(f"fixture {code}")
-    expect(page.locator("#tool-run")).to_be_disabled()
-    expect(page.locator("#tool-preview-panel")).to_be_hidden()
-    page.dispatch_event("#tool-run", "click")
-    expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+    page.wait_for_timeout(300)                                    # nothing is resent later either
     assert len(runs) == 1 and runs[0]["confirm_normal_run"] is True
+    assert len(sent) == 1                                         # Run built the command once
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_preview_only_watcher_previews_but_never_offers_or_sends_a_run(console, pages, dry_run):
     """A catalogue may mark a tool previewable but not launchable. The page
     must show the full preview, including
-    the folder and the stop limitation, but offer nothing to confirm, keep Run
-    disabled, and send no run request even for a click dispatched past the
-    disabled button. The watcher's preview always writes; the dry-run case is
-    there because a dry run needs no confirmation, so only the launchable
-    check keeps Run disabled for it."""
+    the folder and the stop limitation, but keep Run disabled and send no run
+    request even for a click dispatched past the disabled button, whether the
+    preview writes or is a dry run."""
     session, _ = console
     page, sent = pages(session, "watcher", "CBZ Watcher", launchable=False)
     page.unroute("**/api/tools/watcher/preview")
@@ -357,7 +349,6 @@ def test_a_preview_only_watcher_previews_but_never_offers_or_sends_a_run(console
         expect(page.locator("#tool-stop")).to_contain_text(STOP["reason"])
     expect(page.locator("#tools-status")).to_have_text(
         "Preview ready. Starting this tool from the console isn't available yet.")
-    expect(page.locator("#tool-confirm-row")).to_be_hidden()
     expect(page.locator("#tool-run")).to_be_disabled()
     page.dispatch_event("#tool-run", "click")
     expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
@@ -412,7 +403,7 @@ def real_start_console(tmp_path, monkeypatch, registry_fixture):
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows native helper and private-ledger fixture')
 @pytest.mark.parametrize('mode', ['clear', 'definite', 'unknown'])
-def test_real_catalogue_preview_and_start_use_confirmation_and_fresh_admission(browser, real_start_console, mode):
+def test_real_catalogue_preview_and_start_use_fresh_admission(browser, real_start_console, mode):
     """No routed catalogue, detail, preview or Start. Only card reads are routed.
 
     A cached clear status cannot authorize Start after native evidence changes.
@@ -423,8 +414,9 @@ def test_real_catalogue_preview_and_start_use_confirmation_and_fresh_admission(b
     assert fixture['observer'].get()['state'] == 'stopped'
     assert fixture['scans'] == ['clear']
     page = browser.new_context(viewport={'width': 1280, 'height': 1000}).new_page()
-    status_replies, runs = [], []
+    status_replies, runs, previews = [], [], []
     page.on('response', lambda r: status_replies.append(r) if r.url.endswith('/api/watcher') else None)
+    page.on('response', lambda r: previews.append(r) if r.url.endswith('/api/tools/watcher/preview') else None)
     page.on('request', lambda r: runs.append(r.post_data_json) if r.url.endswith('/api/tools/watcher/runs') else None)
     page.route('**/api/watcher', lambda route: _json(route, STATUS))
     page.route('**/api/jobs*', lambda route: _json(route, {'jobs': [], 'next': None}))
@@ -433,28 +425,20 @@ def test_real_catalogue_preview_and_start_use_confirmation_and_fresh_admission(b
     assert page.eval_on_selector_all('#tool-pick option', '(os) => os.map((o) => o.value)') == ['watcher']
     with page.expect_response(lambda r: r.url.endswith('/api/tools/watcher/preview')) as preview_reply:
         page.click('#tool-preview')
-    preview = preview_reply.value.json()
     assert preview_reply.value.status == 200
     expect(page.locator('#tool-preview-panel')).to_be_visible(timeout=SERVER_WORK_MS)
     expect(page.locator('#tool-watch-folder')).to_have_text(str(fixture['source'].parents[2] / 'intake'))
     expect(page.locator('#tool-stop')).to_contain_text('Stop CBZ Console')
-    expect(page.locator('#tool-confirm-row')).to_be_visible()
-    expect(page.locator('#tool-run')).to_be_disabled()
-    fixture['evidence'][0] = mode
-    page.check('#tool-confirm')
     expect(page.locator('#tool-run')).to_be_enabled()
+    fixture['evidence'][0] = mode
     with page.expect_response(lambda r: r.url.endswith('/api/tools/watcher/runs')) as run_reply:
         page.click('#tool-run')
     reply = run_reply.value
     expect(page.locator('#tools')).to_have_attribute('aria-busy', 'false', timeout=SERVER_WORK_MS)
     assert reply.status == (202 if mode == 'clear' else 409), reply.text()
-    assert len(runs) == 1
+    assert len(runs) == 1 and len(previews) == 2                 # Run built its own command
     assert runs[0] == dict(params=preview_reply.value.request.post_data_json['params'],
-                           seal_digest=preview['seal_digest'], confirm_normal_run=True)
-    expect(page.locator('#tool-run')).to_be_disabled()
-    page.dispatch_event('#tool-run', 'click')
-    expect(page.locator('#tools')).to_have_attribute('aria-busy', 'false', timeout=SERVER_WORK_MS)
-    assert len(runs) == 1
+                           seal_digest=previews[-1].json()['seal_digest'], confirm_normal_run=True)
     with dal.connection_scope(fixture['jobs'].store.database, readonly=True) as db:
         rows = db.execute('SELECT * FROM jobs').fetchall()
     assert len(rows) == len(fixture['births']) == (1 if mode == 'clear' else 0)
