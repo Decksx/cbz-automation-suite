@@ -105,11 +105,18 @@ backup. Guarded production work should:
 Do not treat a copied `.db` file as verified until SQLite opens and
 checks it successfully.
 
-`comic_automation/database/backup_cli.py` does all of the above:
+`comic_automation/database/backup_cli.py` does steps 1 to 4. It also
+checks that the source didn't change during the copy and that the
+backup's schema and row counts match:
 
 ```text
 python -m comic_automation.database.backup_cli --database <db> --backup <new file> [--json-output <report>]
 ```
+
+Steps 5 and 6 are still the operator's job. The command returns once the
+copy is verified. It doesn't protect the backup afterwards or re-check it
+when the operation ends, so keep the backup read-only during the work,
+and compare its size and fingerprint with the report afterwards.
 
 ## Current production database
 
@@ -124,9 +131,18 @@ file is the operational working database for the guarded production
 runs documented in `docs/development_log_2026-07-29.md`.
 
 From late August to 2026-12-30 nothing but the Camelia handoff wrote to
-it, so the catalog fell behind the library: about 46% of current
-locations had moved or gone, and about 52,000 files on disk weren't
-tracked at their path. `docs/database_catchup_plan.md` is the reviewed
+it, so the catalog fell behind the library. Planning estimates from
+2026-12-30, read with `immutable=1` (not a WAL-aware snapshot) and with
+no saved sample artifact:
+
+- In a random sample of 3,000 of the 66,825 current locations, 1,396
+  (46.5%) no longer existed at their path. That's about 31,000 if the
+  sample holds for the whole catalog.
+- Of 88,418 CBZ files on disk under `X:\Comix`, `X:\Manga` and
+  `D:\Comics`, 51,829 weren't tracked at their current path.
+
+These aren't approval counts. The plan's rehearsal recollects them from a
+`backup_cli.py` copy. `docs/database_catchup_plan.md` is the reviewed
 plan for catching it up and keeping it in sync.
 
 ## Next database work
