@@ -136,6 +136,28 @@ def test_a_dry_run_with_a_read_error_gives_no_digest(scanned, tmp_path, monkeypa
     assert (out["missing_digest"], out["missing_skipped"]) == (None, "errors")
 
 
+def test_a_commit_during_the_dry_run_plan_gives_no_digest(scanned, tmp_path, monkeypatch):
+    """Connector P1 on 90764c2: the plan's queries share one guarded read.
+    Another connection commits inside the window (through cli's quick_check
+    binding), data_version moves, and no digest is issued, so a real run
+    can't apply missing marks from a plan that mixed two states."""
+    library, database = scanned
+    real_check = library_cli.quick_check
+
+    def check_then_commit(connection):
+        writer = sqlite3.connect(database)
+        writer.execute("UPDATE file_locations SET is_current = 0 WHERE path LIKE '%B.cbz'")
+        writer.commit()
+        writer.close()
+        return real_check(connection)
+
+    monkeypatch.setattr(library_cli, "quick_check", check_then_commit)
+
+    code, out = _run(library, database, tmp_path, "--dry-run")
+
+    assert (out["missing_digest"], out["missing_skipped"]) == (None, "database_changed")
+
+
 def test_the_digest_names_the_set_not_its_order():
     a, b = (1, 10, r"X:\A.cbz"), (2, 20, r"X:\B.cbz")
     assert missing_digest([a, b]) == missing_digest([b, a])
