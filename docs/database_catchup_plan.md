@@ -250,6 +250,27 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
   watcher, Komga deletes, cleanup scripts, manual moves), and the
   watcher stays untouched.
 
+*As built (comic #334, `comic_automation/library/nightly_sync.py`; not
+scheduled until David approves the policy on board 314).* Two points
+differ from the paragraphs above, and the as-built text is the one that
+applies:
+- **Repairs use the manual digest handshake, run automatically.** It runs
+  the read-only plan, then `--confirm` with that plan's own count and
+  digest, rather than applying an in-memory plan. That re-hashes the
+  candidates twice. It's cheap on a normal night (a handful of moved
+  books), and it keeps the nightly path identical to the reviewed manual
+  one.
+- **Not every bad night is zero writes.** The night is `skipped`, with
+  nothing in the database changed, when a root is missing, Camelia is
+  running, the backup isn't verified or the plan has an ambiguous item.
+  It's `held` when a dry run has a read error or no digest, or a root
+  would go over its cap. A held night keeps the hash-proven re-links,
+  because the dry runs can only count missing books correctly after
+  them, but registers nothing and marks nothing missing. Every root is
+  dry-run and checked before any real scan.
+- **Cap:** 1% of the root's current locations, rounded to the nearest
+  whole number (halves round up), with a floor of 25.
+
 ## Code needed (small, one concern each)
 
 - **a. Guarded reconcile.** Inventory first, then the repair plan, then
