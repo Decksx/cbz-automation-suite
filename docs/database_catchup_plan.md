@@ -81,8 +81,18 @@ Inventory, repair search, scan and the worker stages all use the same
 roots and exclusions, written once in a scope file that David approves.
 
 - **Roots:** `X:\Comix`, `X:\Manga`, `D:\Comics\Graphic Novels`,
-  `D:\Comics\DC`, `D:\Comics\Marvel`. Extension `.cbz` only. Nothing
-  else on `D:` is scanned.
+  `D:\Comics\DC`, `D:\Comics\Marvel`. Nothing else on `D:` is scanned.
+- **Extensions: what the tools really do.** The scan
+  (`comic_automation.library.cli`) has no extension option and always
+  takes `.cbz`, `.cbr` and `.cb7` (`DEFAULT_ARCHIVE_EXTENSIONS` in
+  `library/discovery.py`). The repair search (`relocation_repair.py`)
+  looks at `.cbz` and `.cbr` only, so a moved `.cb7` can't be re-linked
+  and registers as a new archive. `retire_roots` doesn't look at
+  extensions at all. So the catch-up scope is those three extensions,
+  not `.cbz` alone, and the rehearsal counts include all three. The
+  88,418 and 51,829 figures above counted `.cbz` only, so they aren't
+  directly comparable with the rehearsal's `new` counts. A `.cbz`-only
+  run would need a new option, and nothing here asks for one.
 - **`_oneshots` is included.** It's a library location, not a holding
   area.
 - **Exclusions are folders that aren't library content**: backups,
@@ -149,10 +159,11 @@ same scope.
   run that time, so it can't mint a new identity for a book whose repair
   proof just failed.
 
-**3. Register the rest and mark missing.** Today `scan_library` registers
-files in batches while it walks, then calls `mark_missing` whenever the
-scan wasn't limited or resumed, even if it counted errors. So the guard
-has to come first:
+**3. Register the rest and mark missing.** *Historical (written before
+comic #323 landed; kept as the reason for the guard):* `scan_library`
+registered files in batches while it walked, then called `mark_missing`
+whenever the scan wasn't limited or resumed, even if it counted errors.
+So the guard had to come first:
 - Code item (a) computes, from the step 1 inventory, what would be
   registered and what would go missing, per root and overall. It applies
   only if that inventory was complete (no errors, not partial, not
