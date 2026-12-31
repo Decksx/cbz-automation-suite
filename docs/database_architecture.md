@@ -2,8 +2,9 @@
 
 ## Status
 
-**Operational core implemented through migration 009; further identity
-and provenance work is planned.**
+**Operational core implemented through migration 014; further
+provenance work is planned.** Keeping the catalog in step with the
+library is in `docs/database_catchup_plan.md`.
 
 SQLite is the authoritative operational state layer for discovery,
 inspection, hashing, persistent jobs, near-duplicate candidates, and
@@ -262,7 +263,7 @@ During migration:
 
 The separate library backup protects CBZ files but does not protect operational history. Back up SQLite independently, preferably through SQLite's online backup API or after cleanly closing writers and checkpointing WAL.
 
-## Actual implemented schema (as of migration 009)
+## Actual implemented schema (as of migration 014)
 
 The "Planned migrations" section above describes the original committed
 design direction. The schema actually implemented in
@@ -286,7 +287,21 @@ document doesn't go stale again.
 008 near_duplicate_candidates   archive_content_signatures,
                                  near_duplicate_candidates
 009 archive_quarantine          archive_quarantine
+010 unique_active_jobs          idx_jobs_unique_active (one active job
+                                 per job_type and archive)
+011 job_cancellation            jobs.cancelled_at,
+                                 jobs.cancellation_reason
+012 archive_retirement          archive_retirements
+013 archive_supersession        archive_supersessions,
+                                 archive_disposition_events,
+                                 disposition_reversal_context
+014 archive_revisions           archive_revisions,
+                                 archive_revision_observations,
+                                 archive_files.current_revision_id
 ```
+
+Each of 010 to 014 explains its reasoning in the header of its `.sql`
+file.
 
 ### archive_quarantine (migration 009)
 
