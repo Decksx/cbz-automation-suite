@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from comic_automation.database.connection import database_connection
-from comic_automation.database.dal import connection_scope
+from comic_automation.database.read_guards import DatabaseChangedError, quick_check, read_consistent_snapshot
 from comic_automation.database.migrations import apply_migrations
 from comic_automation.library.discovery import discover_archives
 from comic_automation.library.repository import (
@@ -206,26 +206,37 @@ def run_dry_scan(
     planned_digest = None
     missing_skipped = None
     if database is not None and database.is_file():
-        # Read-only (mode=ro plus query_only): the plan a reviewer
-        # approves, computed the same way the live scan computes it.
-        with connection_scope(database, readonly=True) as connection:
+        # The plan a reviewer approves, computed the same way the live
+        # scan computes it, in one WAL-aware read (read-only, one deferred
+        # transaction, data_version before and after). Otherwise a commit
+        # between the "known" query and plan_missing could pair counts from
+        # two states and still issue a digest (connector P1 on 90764c2).
+        def read(connection):
             known = {
                 _path_key(row[0])
                 for row in connection.execute("SELECT path FROM file_locations")
             }
-            new = len(seen_path_keys - known)
-            planned = LibraryRepository(connection).plan_missing(
+            return len(seen_path_keys - known), LibraryRepository(connection).plan_missing(
                 root,
                 seen_path_keys,
                 excluded_directories=excluded_directories,
             )
+
+        try:
+            new, planned = read_consistent_snapshot(
+                database, read, context="dry-run plan", integrity_check=quick_check).result
+        except DatabaseChangedError as error:
+            # No digest means the real run can't apply missing marks from it.
+            print(f"Warning: {error}; no missing digest issued, run the dry run again.", file=sys.stderr)
+            planned, missing_skipped = [], "database_changed"
         missing = len(planned)
-        if limited:
-            missing_skipped = "limited"
-        elif errors:
-            missing_skipped = "errors"
-        else:
-            planned_digest = missing_digest(planned)
+        if missing_skipped is None:
+            if limited:
+                missing_skipped = "limited"
+            elif errors:
+                missing_skipped = "errors"
+            else:
+                planned_digest = missing_digest(planned)
 
     return {
         "batch_id": None,
