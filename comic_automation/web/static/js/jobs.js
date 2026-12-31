@@ -16,7 +16,7 @@ export async function startJobs() {
   const refreshJob = h("button", {type:"button"}, "Refresh job");
   const policy = h("p", {class:"hint"});
   const actions = h("section", {class:"job-actions", "aria-label":"Job actions"}, h("h3", {}, "Actions"),
-    policy, cancel, refreshJob, h("p", {}, "A note is required for a recheck or acknowledgement."), note,
+    policy, cancel, refreshJob, h("p", {}, "A note is optional for a recheck. Saving a note needs one."), note,
     recheck, acknowledge);
   const logs = h("div", {id:"job-log-panel"});
   const eventHeading = $("job-events").previousElementSibling;
@@ -51,7 +51,7 @@ export async function startJobs() {
     const fenced = latest && /^[0-9a-f]{32}$/.test(latest.nonce) && version(latest) !== null;
     const hasNote = note.value.trim().length > 0 && note.value.length <= 4096;
     cancel.disabled = actionBusy || !fenced || latest.state !== "admitted";
-    recheck.disabled = actionBusy || !fenced || latest.state !== "uncertain" || !hasNote;
+    recheck.disabled = actionBusy || !fenced || latest.state !== "uncertain" || note.value.length > 4096;
     acknowledge.disabled = actionBusy || !fenced || !hasNote;
     refreshJob.disabled = actionBusy || !selected;
     $("job-events-more").disabled = eventBusy || nextEvent === null;
