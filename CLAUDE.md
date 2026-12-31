@@ -15,6 +15,23 @@ work goes into. `apps/cbz_gui.py` is the Tk launcher.
 The active workstream is the Version 1 perceptual-hash backfill. Read
 `docs/production_handoff_<latest>.md` for authoritative current state.
 
+## The web console has one user
+
+The console (`comic_automation/web`) runs on the operator's own PC, for
+the operator alone (hive #9025, 2026-12-30; repeated 2026-12-31). He
+knows what every tool does. Extra steps and checks only add complexity
+and development time, so don't build:
+
+- required previews, confirmation checkboxes, typed notes or "are you
+  sure" steps before an action;
+- security, privacy or tamper-resistance hardening;
+- proof protocols for rare races. A visible state he can clear is enough.
+
+Checks that protect library data still apply: no half-written or lost
+CBZ files, quarantine rather than delete, and the guarded-operation rules
+below. A new check that isn't one of those is left out unless the
+operator asks for it.
+
 ## Operator-only actions
 
 **The perceptual-hash backfill is launched by the operator, never by
