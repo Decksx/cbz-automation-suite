@@ -81,8 +81,18 @@ Inventory, repair search, scan and the worker stages all use the same
 roots and exclusions, written once in a scope file that David approves.
 
 - **Roots:** `X:\Comix`, `X:\Manga`, `D:\Comics\Graphic Novels`,
-  `D:\Comics\DC`, `D:\Comics\Marvel`. Extension `.cbz` only. Nothing
-  else on `D:` is scanned.
+  `D:\Comics\DC`, `D:\Comics\Marvel`. Nothing else on `D:` is scanned.
+- **Extensions: what the tools really do.** The scan
+  (`comic_automation.library.cli`) has no extension option and always
+  takes `.cbz`, `.cbr` and `.cb7` (`DEFAULT_ARCHIVE_EXTENSIONS` in
+  `library/discovery.py`). The repair search (`relocation_repair.py`)
+  looks at `.cbz` and `.cbr` only, so a moved `.cb7` can't be re-linked
+  and registers as a new archive. `retire_roots` doesn't look at
+  extensions at all. So the catch-up scope is those three extensions,
+  not `.cbz` alone, and the rehearsal counts include all three. The
+  88,418 and 51,829 figures above counted `.cbz` only, so they aren't
+  directly comparable with the rehearsal's `new` counts. A `.cbz`-only
+  run would need a new option, and nothing here asks for one.
 - **`_oneshots` is included.** It's a library location, not a holding
   area.
 - **Exclusions are folders that aren't library content**: backups,
@@ -149,22 +159,51 @@ same scope.
   run that time, so it can't mint a new identity for a book whose repair
   proof just failed.
 
-**3. Register the rest and mark missing.** Today `scan_library` registers
-files in batches while it walks, then calls `mark_missing` whenever the
-scan wasn't limited or resumed, even if it counted errors. So the guard
-has to come first:
+**3. Register the rest and mark missing.** *Historical (written before
+comic #323 landed; kept as the reason for the guard):* `scan_library`
+registered files in batches while it walked, then called `mark_missing`
+whenever the scan wasn't limited or resumed, even if it counted errors.
+So the guard had to come first:
 - Code item (a) computes, from the step 1 inventory, what would be
   registered and what would go missing, per root and overall. It applies
   only if that inventory was complete (no errors, not partial, not
   resumed).
 - Missing marks use only that inventory. Never a later, unreviewed walk.
 
+*As built (comic #323).* Run it **once per root**, each with its own digest:
+1. `python -m comic_automation.library.cli --root <root> --database <db>
+   --dry-run --json-output <dry.json>` (plus the scope's
+   `--exclude-directory` names). This is read-only. Review `new`,
+   `missing` and `missing_digest`. No digest means no apply: that happens
+   after a read error, a limit, or a commit during the plan
+   (`missing_skipped` says which).
+2. Run the same command without `--dry-run`, adding
+   `--expected-missing-digest <that root's digest>`. Missing marks happen
+   only if this walk is complete and finds exactly the reviewed set.
+   Otherwise nothing is marked missing and it exits 2. Never reuse one
+   root's digest for another, and never run the real scan without the
+   flag.
+3. **Registration isn't guarded the same way.** New and changed files
+   are committed while the walk runs, before the digest is compared. So
+   a run that exits 2 (digest mismatch or read error) may already have
+   registered files, though it marked nothing missing. That's
+   recoverable: rerun the dry run and then the real run for that root. A
+   rerun only re-registers what's still on disk. But it means a failed
+   run isn't a no-op, and the step 0 backup is the way back.
+
+This is the manual catch-up procedure. The nightly run (step 6) needs
+its own approved policy and is still to be built.
+
 **4. Retire old locations.** `mark_missing` only touches paths under the
 root being scanned, so scanning the five roots never closes out records
 under the retired roots. After step 2 has tried to re-link them, a
 separate reviewed step marks the rest missing, by an explicit list of
 retired roots. Its count is in the rehearsal report. A root that's
-merely offline is never on that list.
+merely offline is never on that list. *As built (comic #325):* `python -m
+comic_automation.library.retire_roots --database <db> --root <root> ...`
+reports each root's count and a plan digest. Then rerun it with
+`--confirm`, one `--expected ROOT=COUNT` per root and that
+`--plan-digest`.
 
 **5. Drain the job queue.** There isn't one worker that runs every
 stage, and one up-front enqueue pass can't queue a stage whose
