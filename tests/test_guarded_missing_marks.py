@@ -1,0 +1,143 @@
+"""Missing marks are made only from a complete, reviewed walk.
+
+Code item (a) of docs/database_catchup_plan.md. A missing mark can't be
+undone cleanly by a rescan (a returning path is treated as changed, which
+clears its stored hashes), so:
+
+- a scan that hit any read or enumeration error marks nothing missing;
+- a read-only ``--dry-run`` reports the planned set and its digest;
+- ``--expected-missing-digest`` marks exactly that set, or none.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from comic_automation.database.connection import database_connection
+from comic_automation.library import cli as library_cli
+from comic_automation.library import repository as library_repository
+from comic_automation.library.cli import main
+from comic_automation.library.discovery import discover_archives
+from comic_automation.library.repository import missing_digest, scan_library
+
+
+def _archive(path: Path, content: bytes = b"bytes") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def _current(database: Path) -> list[str]:
+    with database_connection(database) as connection:
+        return sorted(Path(r[0]).name for r in connection.execute(
+            "SELECT path FROM file_locations WHERE is_current = 1"))
+
+
+def _run(library: Path, database: Path, tmp_path: Path, *extra: str) -> tuple[int, dict]:
+    output = tmp_path / "out.json"
+    code = main(["--root", str(library), "--database", str(database), "--minimum-free-space-gb", "0",
+                 "--json-output", str(output), *extra])
+    return code, json.loads(output.read_text(encoding="utf-8"))
+
+
+def _with_one_error(module, monkeypatch):
+    """Make the walk in *module* report one read error, as an unreadable folder would."""
+    def walk(root, **kwargs):
+        yield from discover_archives(root, **kwargs)
+        kwargs["on_error"](Path(root) / "unreadable", PermissionError("denied"))
+    monkeypatch.setattr(module, "discover_archives", walk)
+
+
+@pytest.fixture()
+def scanned(tmp_path: Path):
+    """A library scanned once with A and B; then B is deleted and C added."""
+    library = tmp_path / "library"
+    database = tmp_path / "inventory.db"
+    _archive(library / "A.cbz")
+    b = _archive(library / "B.cbz")
+    assert _run(library, database, tmp_path)[0] == 0
+    b.unlink()
+    _archive(library / "C.cbz")
+    return library, database
+
+
+def test_a_scan_with_a_read_error_marks_nothing_missing(scanned, monkeypatch):
+    library, database = scanned
+    _with_one_error(library_repository, monkeypatch)
+
+    with database_connection(database) as connection:
+        summary = scan_library(connection, library)
+
+    assert (summary.errors, summary.missing, summary.missing_skipped) == (1, 0, "errors")
+    assert _current(database) == ["A.cbz", "B.cbz", "C.cbz"]
+
+
+def test_the_dry_run_reports_the_plan_and_writes_nothing(scanned, tmp_path):
+    library, database = scanned
+    # Rollback-journal mode, so a writable open (which sets WAL) shows up.
+    sqlite3.connect(database).execute("PRAGMA journal_mode = DELETE").fetchone()
+    before = database.read_bytes()
+
+    code, out = _run(library, database, tmp_path, "--dry-run")
+
+    assert code == 0
+    assert (out["new"], out["missing"], out["missing_skipped"]) == (1, 1, None)
+    assert len(out["missing_digest"]) == 64
+    assert database.read_bytes() == before
+    assert sqlite3.connect(database).execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_the_reviewed_digest_marks_exactly_that_set(scanned, tmp_path):
+    library, database = scanned
+    digest = _run(library, database, tmp_path, "--dry-run")[1]["missing_digest"]
+
+    code, out = _run(library, database, tmp_path, "--expected-missing-digest", digest)
+
+    assert code == 0
+    assert (out["missing"], out["missing_skipped"], out["missing_digest"]) == (1, None, digest)
+    assert _current(database) == ["A.cbz", "C.cbz"]
+
+
+def test_a_stale_digest_marks_nothing_but_still_registers(scanned, tmp_path):
+    library, database = scanned
+    digest = _run(library, database, tmp_path, "--dry-run")[1]["missing_digest"]
+    (library / "A.cbz").unlink()  # the set changed after the review
+
+    code, out = _run(library, database, tmp_path, "--expected-missing-digest", digest)
+
+    assert code == 2
+    assert (out["missing"], out["missing_skipped"]) == (0, "digest mismatch")
+    assert _current(database) == ["A.cbz", "B.cbz", "C.cbz"]
+
+
+def test_a_reviewed_digest_is_refused_after_a_read_error(scanned, tmp_path, monkeypatch):
+    library, database = scanned
+    digest = _run(library, database, tmp_path, "--dry-run")[1]["missing_digest"]
+    _with_one_error(library_repository, monkeypatch)
+
+    code, out = _run(library, database, tmp_path, "--expected-missing-digest", digest)
+
+    assert code == 2
+    assert out["missing_skipped"] == "errors"
+    assert _current(database) == ["A.cbz", "B.cbz", "C.cbz"]
+
+
+def test_a_dry_run_with_a_read_error_gives_no_digest(scanned, tmp_path, monkeypatch):
+    library, database = scanned
+    _with_one_error(library_cli, monkeypatch)
+
+    code, out = _run(library, database, tmp_path, "--dry-run")
+
+    assert code == 0
+    assert (out["missing_digest"], out["missing_skipped"]) == (None, "errors")
+
+
+def test_the_digest_names_the_set_not_its_order():
+    a, b = (1, 10, r"X:\A.cbz"), (2, 20, r"X:\B.cbz")
+    assert missing_digest([a, b]) == missing_digest([b, a])
+    assert missing_digest([a, b]) != missing_digest([a])
+    assert missing_digest([a]) != missing_digest([(1, 11, r"X:\A.cbz")])
