@@ -178,6 +178,13 @@ class Supervisor:
         with self._operation():
             return JobActions(self.store).stop(job_id, nonce, version, actor=actor)
 
+    def stop_watcher(self, job_id, nonce, version, *, actor):
+        """Persist v3 graceful intent; the claimed runner owns signal delivery."""
+        from .stop_intent import record_stop_intent
+        from .views import _summary
+        with self._operation():
+            return {'job':_summary(record_stop_intent(self.store,job_id,nonce,version,actor=actor))}
+
     def subscribe_logs(self, job_id, *, cursor="0", session_valid):
         """Transfer one subscription to HTTP; the manager retains source lifetime."""
         with self._operation():
@@ -271,6 +278,11 @@ class Supervisor:
         from ..launch_registry import ENV_COPY
         environment = {key: value for key, value in os.environ.items() if key.upper() in ENV_COPY}
         environment[STATE_DIR_ENV] = str(self.store.path)
+        # The runner reloads console.toml with this environment. The registry's
+        # environment source must resolve as it did here, or the rebuilt
+        # --number-style-registry differs from the sealed one and every watcher
+        # launch refuses. Launched tools still never see CBZ_* variables.
+        environment["CBZ_NUMBER_STYLE_REGISTRY"] = self.state.config.number_style_registry
         environment["CBZ_CONSOLE_STATE_IDENTITY"] = ":".join(map(str, self.store.identity))
         return subprocess.Popen([str(Path(sys.executable).resolve()), "-E", "-s", "-m",
             "comic_automation.web.jobs.runner", row["job_id"], row["nonce"]],

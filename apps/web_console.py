@@ -94,6 +94,26 @@ def live_console(session_file: Path) -> dict | None:
     return session if health.get("ok") else None
 
 
+def _popen_outside_job(args, *, creationflags: int, **kwargs) -> subprocess.Popen:
+    """Start *args*, asking Windows to leave this launcher's job object.
+
+    Windows can put a program started from the desktop into a job object.
+    The server inherits it, and then refuses every job launch (its
+    parent-in-job gate) with "started from a restricted shell". Asking for
+    breakaway lets the server start outside that job when the job allows
+    it. A job that forbids breakaway makes Windows refuse the start (access
+    denied); the server then starts as before, still inside the job, and
+    its gate keeps refusing launches, so nothing becomes less safe.
+    """
+    if os.name == "nt":
+        try:
+            return subprocess.Popen(args, creationflags=creationflags | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                                    **kwargs)
+        except PermissionError:
+            pass
+    return subprocess.Popen(args, creationflags=creationflags, **kwargs)
+
+
 def start_server(session_file: Path) -> dict:
     """Start the server detached and wait until it answers; raise LaunchError with its reason."""
     exe = Path(sys.executable)
@@ -105,7 +125,7 @@ def start_server(session_file: Path) -> dict:
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     with open(log, "wb") as out:
-        proc = subprocess.Popen([str(python), "-m", "comic_automation.web.server"], cwd=REPO_ROOT,
+        proc = _popen_outside_job([str(python), "-m", "comic_automation.web.server"], cwd=REPO_ROOT,
                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, creationflags=flags,
                                 close_fds=True)
     deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS

@@ -21,6 +21,7 @@ import pytest
 
 from scripts import cbz_core
 from scripts import cbz_watcher as watcher
+from watcher_moves import patch_moves
 
 BIG_GAIN = watcher.REPLACEMENT_MIN_GAIN_BYTES + 5000
 
@@ -128,15 +129,14 @@ def test_a_failed_quarantine_keeps_both_copies_where_they_were(tmp_path, monkeyp
     existing = _make_cbz(library / "Berserk ch. 1.cbz", 100)
     before = existing.read_bytes()
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
-    real_move = watcher.shutil.move
 
-    def refuse_quarantine(source, destination):
+    def refuse_quarantine(source, destination, real_move):
         if "_quarantine" in str(destination):
             Path(destination).write_bytes(b"partial")  # a cross-volume copy that died midway
             raise PermissionError("quarantine unavailable")
         return real_move(source, destination)
 
-    monkeypatch.setattr(watcher.shutil, "move", refuse_quarantine)
+    patch_moves(monkeypatch, refuse_quarantine)
     _settle(mover, src, library)
 
     assert existing.read_bytes() == before
@@ -150,14 +150,13 @@ def test_a_failed_replacement_restores_the_quarantined_library_copy(tmp_path, mo
     existing = _make_cbz(library / "Berserk ch. 1.cbz", 100)
     before = existing.read_bytes()
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
-    real_move = watcher.shutil.move
 
-    def refuse_replacement(source, destination):
+    def refuse_replacement(source, destination, real_move):
         if Path(source) == src:
             raise PermissionError("library share went away")
         return real_move(source, destination)
 
-    monkeypatch.setattr(watcher.shutil, "move", refuse_replacement)
+    patch_moves(monkeypatch, refuse_replacement)
     _settle(mover, src, library)
 
     assert existing.read_bytes() == before
@@ -250,7 +249,7 @@ def test_a_failed_quarantine_never_removes_another_placements_file(tmp_path, mon
     library = tmp_path / "library" / "Berserk"
     _make_cbz(library / "Berserk ch. 1.cbz", 10000)
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100)
-    real_unique, real_move = watcher.unique_path, watcher.shutil.move
+    real_unique = watcher.unique_path
     others: list[Path] = []
 
     def another_placement_takes_it(path):
@@ -258,13 +257,13 @@ def test_a_failed_quarantine_never_removes_another_placements_file(tmp_path, mon
         others.append(_make_cbz(candidate, 300))  # completed before this one moves
         return candidate
 
-    def refuse(source, target):
+    def refuse(source, target, real_move):
         if Path(source) == src:
             raise PermissionError("quarantine refused")
         return real_move(source, target)
 
     monkeypatch.setattr(watcher, "unique_path", another_placement_takes_it)
-    monkeypatch.setattr(watcher.shutil, "move", refuse)
+    patch_moves(monkeypatch, refuse)
     _settle(mover, src, library)
 
     assert others[0].is_file() and _payload_size(others[0]) == 300
@@ -306,15 +305,14 @@ def test_a_failed_loose_settlement_is_not_reported_as_landed(tmp_path, monkeypat
     existing = _make_cbz(library / "Berserk ch. 1.cbz", 100)
     before = existing.read_bytes()
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
-    real_move = watcher.shutil.move
 
-    def refuse(source, target):
+    def refuse(source, target, real_move):
         if ((failure == "quarantine" and "_quarantine" in Path(target).parts)
                 or (failure == "replacement" and Path(source) == src)):
             raise PermissionError("placement refused")
         return real_move(source, target)
 
-    monkeypatch.setattr(watcher.shutil, "move", refuse)
+    patch_moves(monkeypatch, refuse)
     landed = watcher._move_loose_files([src], str(library.parent), library.name)
 
     assert landed is None
@@ -369,9 +367,8 @@ def test_a_second_collision_defers_to_a_landing_in_flight(tmp_path, monkeypatch,
     first = _make_cbz(tmp_path / "incoming" / "first" / dest.name, 10000)
     second = _make_cbz(tmp_path / "incoming" / "second" / dest.name, 20000)
     paused, release = threading.Event(), threading.Event()
-    real_move = watcher.shutil.move
 
-    def pause_first(source, target):
+    def pause_first(source, target, real_move):
         if Path(source) == first and Path(target) == dest:
             assert watcher._destination_locks  # the first settlement owns the name
             if partial:
@@ -388,7 +385,7 @@ def test_a_second_collision_defers_to_a_landing_in_flight(tmp_path, monkeypatch,
         quarantine = tmp_path / "_resolver_q" if mover == "resolver-merge" else None
         return watcher._merge_directories(src.parent, library, conflict_quarantine_root=quarantine)
 
-    monkeypatch.setattr(watcher.shutil, "move", pause_first)
+    patch_moves(monkeypatch, pause_first)
     with ThreadPoolExecutor(max_workers=1) as pool:
         first_done = pool.submit(settle, first)
         assert paused.wait(timeout=10)
@@ -434,15 +431,14 @@ def test_an_all_failed_directory_merge_has_no_landing_receipt(tmp_path, monkeypa
     existing = _make_cbz(library / "Berserk ch. 1.cbz", 100)
     before = existing.read_bytes()
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
-    real_move = watcher.shutil.move
 
-    def refuse(source, target):
+    def refuse(source, target, real_move):
         if ((failure == "quarantine" and "_quarantine" in Path(target).parts)
                 or (failure == "replacement" and Path(source) == src)):
             raise PermissionError("placement refused")
         return real_move(source, target)
 
-    monkeypatch.setattr(watcher.shutil, "move", refuse)
+    patch_moves(monkeypatch, refuse)
     landed = watcher._move_cbz_dir(src.parent, str(library.parent), target_name=library.name)
 
     assert landed is None
@@ -454,14 +450,13 @@ def test_a_directory_merge_with_one_completed_archive_is_a_landing(tmp_path, mon
     existing = _make_cbz(library / "Berserk ch. 1.cbz", 100)
     failed = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
     _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 2.cbz", 200)
-    real_move = watcher.shutil.move
 
-    def refuse(source, target):
+    def refuse(source, target, real_move):
         if "_quarantine" in Path(target).parts:
             raise PermissionError("quarantine refused")
         return real_move(source, target)
 
-    monkeypatch.setattr(watcher.shutil, "move", refuse)
+    patch_moves(monkeypatch, refuse)
     landed = watcher._move_cbz_dir(failed.parent, str(library.parent), target_name=library.name)
 
     assert landed == library
@@ -475,7 +470,7 @@ def test_an_all_failed_merge_after_a_destination_race_has_no_landing_receipt(tmp
     library = tmp_path / "library"
     series = library / "Berserk"
     src = _make_cbz(tmp_path / "incoming" / "Berserk" / "Berserk ch. 1.cbz", 100 + BIG_GAIN)
-    real_move, real_rename = watcher.shutil.move, watcher.os.rename
+    real_rename = watcher.os.rename
 
     def race(source, target):
         if Path(source) == src.parent:
@@ -483,13 +478,13 @@ def test_an_all_failed_merge_after_a_destination_race_has_no_landing_receipt(tmp
             raise FileExistsError("destination appeared")
         return real_rename(source, target)
 
-    def refuse(source, target):
+    def refuse(source, target, real_move):
         if "_quarantine" in Path(target).parts:
             raise PermissionError("quarantine refused")
         return real_move(source, target)
 
     monkeypatch.setattr(watcher.os, "rename", race)
-    monkeypatch.setattr(watcher.shutil, "move", refuse)
+    patch_moves(monkeypatch, refuse)
     landed = watcher._move_cbz_dir(src.parent, str(library), target_name="Berserk")
 
     assert landed is None and src.is_file()
@@ -580,7 +575,7 @@ def test_a_lock_is_released_when_the_settlement_raises(tmp_path, monkeypatch):
     def explode(*_args):
         raise PermissionError("move refused")
 
-    monkeypatch.setattr(watcher.shutil, "move", explode)
+    patch_moves(monkeypatch, explode)
     key = os.path.normcase(os.path.realpath(library / src.name))
     # Another thread holding a reference keeps the registry entry alive, so
     # only a real release frees the name for it.
@@ -628,15 +623,14 @@ def test_a_cross_volume_folder_move_lands_file_by_file_under_ownership(tmp_path,
     monkeypatch.setattr(watcher.shutil, "copytree",
                         lambda *a, **k: pytest.fail("a folder was copied straight into the library"))
     paused, release = threading.Event(), threading.Event()
-    real_move = watcher.shutil.move
 
-    def pause_first(source, target):
+    def pause_first(source, target, real_move):
         if Path(source) == first:
             paused.set()
             assert release.wait(timeout=10)
         return real_move(source, target)
 
-    monkeypatch.setattr(watcher.shutil, "move", pause_first)
+    patch_moves(monkeypatch, pause_first)
     options = {"conflict_quarantine_root": tmp_path / "_resolver_q"} if resolver else {}
     with ThreadPoolExecutor(max_workers=1) as pool:
         first_done = pool.submit(watcher._move_cbz_dir, first.parent, str(library_root),

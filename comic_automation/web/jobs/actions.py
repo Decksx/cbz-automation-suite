@@ -52,6 +52,9 @@ def _row(db, job_id, nonce, version):
     return dict(row)
 
 
+RECHECK_DEFAULT_NOTE = 'Rechecked from the console.'
+
+
 class JobActions:
     """Apply one authenticated operator's bounded, version-fenced intent."""
     def __init__(self, store):
@@ -83,7 +86,14 @@ class JobActions:
             return {'job': _summary(row)}
 
     def recheck(self, job_id, nonce, version, *, actor, note):
-        """Delegate fresh native proof and attribution to recovery's own lock."""
+        """Delegate fresh native proof and attribution to recovery's own lock.
+
+        A blank note records RECHECK_DEFAULT_NOTE. The console has one operator
+        (David), and a recheck only asks for fresh proof, so typing a reason
+        every time was ceremony.
+        """
+        if isinstance(note, str) and not note.strip():
+            note = RECHECK_DEFAULT_NOTE
         _validate(job_id, nonce, version, actor, note=note, require_note=True)
         row = recovery.recheck(self.store, job_id, nonce, version, actor=actor, note=note)
         return {'job': _summary(row)}

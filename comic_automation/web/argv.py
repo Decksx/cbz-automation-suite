@@ -109,7 +109,9 @@ def supplied_from_parsed(tool: Tool, parsed: Mapping[str, Any], arguments: list[
     """
     out: dict[str, Any] = {}
     for param in tool.params:
-        if param.key not in parsed:
+        # A fixed value comes from configuration, never from what was supplied;
+        # the emitted-argv comparison afterwards proves the saved one matches.
+        if param.type == "fixed" or param.key not in parsed:
             continue
         if not _active(param, parsed):
             continue

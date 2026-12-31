@@ -5,12 +5,12 @@ must construct a fresh template (schema/parameters/path policy/files) inside
 this operation. This unit supplies bounded composition and consistency only:
 it neither registers watcher launch nor reconstructs, admits or starts a service.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from .config import WATCHER_SOURCE
-from .jobs.launch_spec import FileSeal, LaunchSpec, WatcherStartBinding
+from .jobs.launch_spec import FileSeal, LaunchSpec, WatcherStartBinding, WatcherStopBinding
 from .jobs.store import JobRefused
 from .launch_registry import _sha256
 from .watcher_mutex import WatchRoot
@@ -46,13 +46,18 @@ def prepare_watcher_spec(observer: WatcherObserver,
     return _prepare_watcher(observer, lambda source, deadline, cancelled: template_builder())
 
 
-def _prepare_watcher(observer, template_builder, *, project=None):
+def _prepare_watcher(observer, template_builder, *, project=None, stop_binding=None):
     """Private source-aware builder seam; pass the pre-root hash and budget.
 
     Production registry construction uses this so the helper checks the exact
     source bytes observed BEFORE root discovery, not a later independent hash.
     Only trusted code constructs this callable; request JSON cannot select it.
     """
+
+    if stop_binding is not None:
+        if type(stop_binding) is not WatcherStopBinding:
+            raise JobRefused('INVALID_WATCHER_STOP_BINDING')
+        stop_binding.document()
 
     def operation(deadline, cancelled):
         def live():
@@ -77,6 +82,8 @@ def _prepare_watcher(observer, template_builder, *, project=None):
         bound = PreviewWatchRoot(WatcherStartBinding(root.identity, root.mutex_name),
                                  str(root.resolved), source)
         spec = compose_watcher_spec(template, bound)
+        if stop_binding is not None:
+            spec = replace(spec, watcher_stop=stop_binding, stop_policy='watcher-graceful-v1')
         if next(f.sha256 for f in spec.files if f.role == "source") != before:
             raise JobRefused("LAUNCH_INPUT_CHANGED:source")
         # Re-read all three file hashes, not their metadata. Root identity is

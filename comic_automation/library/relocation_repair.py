@@ -88,6 +88,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from comic_automation.database.connection import database_connection
+from comic_automation.database.dal import connection_scope
 
 log = logging.getLogger(__name__)
 
@@ -950,7 +951,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    with database_connection(args.database) as connection:
+    # A plan only reads, so it opens the database that way (mode=ro plus
+    # query_only). A dry run then can't create a missing database, switch
+    # its journal mode or write a row. Only --confirm opens it for writing.
+    if args.confirm:
+        opened = database_connection(args.database)
+    else:
+        opened = connection_scope(args.database, readonly=True)
+    with opened as connection:
         connection.row_factory = sqlite3.Row
         broken = find_broken_locations(connection)
         owners = path_owners(connection)

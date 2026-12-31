@@ -76,11 +76,13 @@ def fixture(tmp_path, monkeypatch):
     observer.wait_closed()
 
 
-def test_registry_builds_v2_seal_with_real_fresh_defaults_and_omission(fixture):
+def test_registry_builds_v3_seal_with_real_fresh_defaults_and_omission(fixture):
     reg, obs, source, schema, defaults, calls = fixture
     result = reg.prepare_watcher({'ai_decensor':True},obs)
     doc = result.spec.seal_document()
-    assert doc['version']==2 and result.watch_folder==str(source.parents[2]/'intake')
+    assert doc['version']==3 and result.watch_folder==str(source.parents[2]/'intake')
+    assert doc['stop_policy']=='watcher-graceful-v1'
+    assert doc['watcher_stop']=={'version':1,'policy':'job-stop-file-v1','relative_path':'stop.request'}
     assert doc['cwd']==str(source.parent.parent)
     for flag in ('--resolver-comix-root','--resolver-manga-root','--resolver-quarantine-root','--ai-decensor-archive-dir'):
         assert flag not in doc['arguments']
@@ -104,7 +106,8 @@ def test_explicit_path_is_emitted_but_not_requested_as_a_default(fixture):
 def test_inactive_paths_are_not_requested_or_checked(fixture):
     reg,obs,_,_,_,calls=fixture
     result=reg.prepare_watcher({'series_resolver':False},obs)
-    assert calls[0][4]==() and result.spec.arguments==('-X','utf8','-m','scripts.cbz_watcher')
+    assert calls[0][4]==() and result.spec.arguments==('-X','utf8','-m','scripts.cbz_watcher',
+        '--number-style-registry',lr.DEFAULT_NUMBER_STYLE_REGISTRY)
 
 
 @pytest.mark.parametrize('params', [{'watch_folder':'C:/override'}, {'resolver_threshold':True},

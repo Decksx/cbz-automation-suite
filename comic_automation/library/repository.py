@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -310,6 +312,11 @@ class LibraryRepository:
             """,
             (path_text,),
         ).fetchone()
+        renamed_from = None
+        if row is None:
+            row = self._case_only_rename_source(path_text)
+            if row is not None:
+                renamed_from = row["path"]
 
         now = _utc_timestamp()
 
@@ -378,10 +385,13 @@ class LibraryRepository:
             or previous_modified != archive.modified_time_ns
         )
 
+        # path is set too, so a case-only rename records the spelling now
+        # on disk. UNIQUE(path) holds: the exact lookup found no row for it.
         self.connection.execute(
             """
             UPDATE file_locations
             SET
+                path = ?,
                 is_current = 1,
                 file_size = ?,
                 modified_time_ns = ?,
@@ -389,12 +399,20 @@ class LibraryRepository:
             WHERE id = ?
             """,
             (
+                path_text,
                 archive.file_size,
                 archive.modified_time_ns,
                 now,
                 int(row["location_id"]),
             ),
         )
+        if renamed_from is not None:
+            self._record_event(
+                archive_id,
+                "renamed",
+                source_path=renamed_from,
+                destination_path=path_text,
+            )
 
         if not changed:
             return "unchanged", False
@@ -437,6 +455,58 @@ class LibraryRepository:
         )
         return "changed", queued
 
+    def reuses_location(self, path_text: str) -> bool:
+        """Whether ``record_archive`` would reuse a tracked location for *path_text*.
+
+        True for the exact path or a case-only rename of exactly one tracked
+        spelling; False means it would register a new archive. Read only, so
+        a dry run can count new files by the same rules as the live scan
+        (connector P2 on 9f6971b): a case-folded match alone isn't enough
+        when two distinct files share a key or two spellings are tracked.
+        """
+        exact = self.connection.execute(
+            "SELECT 1 FROM file_locations WHERE path = ?", (path_text,)
+        ).fetchone()
+        return exact is not None or self._case_only_rename_source(path_text) is not None
+
+    def _case_only_rename_source(self, path_text: str) -> sqlite3.Row | None:
+        """The location a case-only rename left behind, if exactly one did.
+
+        On a case-insensitive volume "Issue ch. 2.cbz" and "Issue Ch. 2.cbz"
+        are one file, and mark_missing already compares paths with case
+        folded. An exact-text lookup alone missed the rename, gave the file a
+        second archive identity and left the old row current beside it.
+
+        COLLATE NOCASE folds A-Z only, which covered all 231 such pairs in
+        the 2026-12-30 catch-up rehearsal. Two or more rows can't say which
+        identity is right, so they return None and the caller makes a new
+        archive, as before. On a case-sensitive volume the old spelling can
+        be a different file; then it isn't a rename either.
+        """
+        rows = self.connection.execute(
+            """
+            SELECT
+                fl.id AS location_id,
+                fl.archive_id,
+                fl.is_current,
+                fl.file_size,
+                fl.modified_time_ns,
+                fl.path
+            FROM file_locations AS fl
+            WHERE fl.path = ? COLLATE NOCASE
+            LIMIT 2
+            """,
+            (path_text,),
+        ).fetchall()
+        if len(rows) != 1:
+            return None
+        old_path = rows[0]["path"]
+        try:
+            same_file = os.path.samefile(old_path, path_text)
+        except OSError:
+            same_file = not os.path.exists(old_path)
+        return rows[0] if same_file else None
+
     def mark_missing(
         self,
         root: str | Path,
@@ -444,12 +514,28 @@ class LibraryRepository:
         *,
         excluded_directories: Iterable[str] | None = None,
     ) -> int:
+        return self.mark_planned_missing(
+            self.plan_missing(
+                root,
+                seen_path_keys,
+                excluded_directories=excluded_directories,
+            )
+        )
+
+    def plan_missing(
+        self,
+        root: str | Path,
+        seen_path_keys: set[str],
+        *,
+        excluded_directories: Iterable[str] | None = None,
+    ) -> list[tuple[int, int, str]]:
+        """(location id, archive id, path) of each current location under
+        *root* that isn't in *seen_path_keys*. Reads only."""
         library_root = normalize_library_path(root)
         exclusions = normalize_excluded_directories(
             excluded_directories
         )
-        missing_count = 0
-        now = _utc_timestamp()
+        planned: list[tuple[int, int, str]] = []
 
         # Every location currently believed to be live, across the
         # whole database (not scoped to this scan's root by the query
@@ -482,7 +568,20 @@ class LibraryRepository:
             if _path_key(location_path) in seen_path_keys:
                 continue
 
-            # Not seen during this complete scan of the root: flip
+            planned.append(
+                (int(row["id"]), int(row["archive_id"]), str(location_path))
+            )
+
+        return planned
+
+    def mark_planned_missing(
+        self,
+        planned: Iterable[tuple[int, int, str]],
+    ) -> int:
+        now = _utc_timestamp()
+        missing_count = 0
+        for location_id, archive_id, location_path in planned:
+            # Not seen during a complete scan of the root: flip
             # is_current off rather than deleting the row, preserving
             # location history for later moves/restores.
             self.connection.execute(
@@ -491,13 +590,13 @@ class LibraryRepository:
                 SET is_current = 0, last_seen_at = ?
                 WHERE id = ?
                 """,
-                (now, int(row["id"])),
+                (now, location_id),
             )
 
             self._record_event(
-                int(row["archive_id"]),
+                archive_id,
                 "missing",
-                source_path=str(location_path),
+                source_path=location_path,
             )
             missing_count += 1
 
@@ -566,6 +665,14 @@ class LibraryRepository:
         )
 
 
+def missing_digest(planned: Iterable[tuple[int, int, str]]) -> str:
+    """One digest for a set of planned missing marks, in any order."""
+    digest = hashlib.sha256()
+    for location_id, archive_id, path in sorted(planned):
+        digest.update(f"{location_id}\t{archive_id}\t{path}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def scan_library(
     connection: sqlite3.Connection,
     root: str | Path,
@@ -576,7 +683,23 @@ def scan_library(
     limit: int | None = None,
     resume: bool = False,
     progress_callback: ProgressCallback | None = None,
+    expected_missing_digest: str | None = None,
 ) -> DiscoverySummary:
+    """Register what's on disk under *root*, then mark missing what isn't.
+
+    Missing marks are the step a rescan can't undo cleanly: a path that
+    comes back is treated as changed, which clears its stored SHA-256,
+    content signature and page count. So they're guarded:
+
+    - A limited or resumed scan never marks missing (it didn't see the
+      whole root), and neither does one that hit any read or
+      enumeration error: an error makes that subtree unknown, never
+      missing.
+    - With *expected_missing_digest* (from a read-only ``--dry-run``),
+      the locations to mark are computed again under the write lock and
+      marked only if they're exactly the reviewed set. Otherwise none
+      are, and ``missing_skipped`` says why. Registering is unaffected.
+    """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1.")
 
@@ -721,18 +844,30 @@ def scan_library(
 
         flush()
 
-        # Missing-file detection is unsafe after a partial or resumed scan
-        # because the complete set of current paths was not observed.
         missing = 0
+        planned_digest = None
+        missing_skipped = None
 
-        if not limited and not resumed:
+        if limited or resumed:
+            missing_skipped = "limited" if limited else "resumed"
+        elif error_count:
+            missing_skipped = "errors"
+        else:
             try:
                 connection.execute("BEGIN IMMEDIATE")
-                missing = repository.mark_missing(
+                planned = repository.plan_missing(
                     library_root,
                     seen_path_keys,
                     excluded_directories=excluded_directories,
                 )
+                planned_digest = missing_digest(planned)
+                if (
+                    expected_missing_digest is not None
+                    and planned_digest != expected_missing_digest
+                ):
+                    missing_skipped = "digest mismatch"
+                else:
+                    missing = repository.mark_planned_missing(planned)
                 connection.execute("COMMIT")
             except Exception:
                 if connection.in_transaction:
@@ -753,6 +888,8 @@ def scan_library(
             "resumed": resumed,
             "limited": limited,
             "elapsed_seconds": elapsed,
+            "missing_digest": planned_digest,
+            "missing_skipped": missing_skipped,
         }
 
         if limited:
@@ -782,6 +919,8 @@ def scan_library(
             resumed=resumed,
             limited=limited,
             elapsed_seconds=elapsed,
+            missing_digest=planned_digest,
+            missing_skipped=missing_skipped,
         )
 
     except Exception as exc:

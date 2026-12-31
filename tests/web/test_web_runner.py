@@ -30,6 +30,9 @@ NORMAL = r.Limits(poll=.01)
 # This witness shortens only descendant grace. Its success assertion must not
 # depend on the unrelated 0.3s writer-cleanup fixture deadline in SHORT.
 DESCENDANT_GRACE = dataclasses.replace(NORMAL, descendants=SHORT.descendants)
+# A real-I/O watchdog is not a product latency promise. Targeted persistence
+# witnesses use this ceiling while barriers/fixture clocks prove ordering.
+IO_WATCHDOG = 60
 
 
 def until(owner, predicate, timeout=15):
@@ -37,8 +40,11 @@ def until(owner, predicate, timeout=15):
     end = time.monotonic() + timeout
     while not predicate():
         owner.tick()
-        assert time.monotonic() < end, (owner.phase, owner.reason, owner.row,
-                                       owner.io.kind if owner.io else None)
+        assert time.monotonic() < end, dict(phase=owner.phase, reason=owner.reason, row=owner.row,
+            running_saved=owner.running_saved, uncertain_saved=owner.uncertain_saved,
+            io=None if owner.io is None else dict(kind=owner.io.kind,
+                done=owner.io.done.is_set(), alive=owner.io.thread.is_alive(),
+                age=owner.clock()-owner.io.started))
         time.sleep(.005)
 
 
@@ -286,22 +292,29 @@ def test_stalled_running_commit_cannot_block_descendant_supervision(fixture, mon
     child = f"import pathlib,time;pathlib.Path({str(ready)!r}).touch();time.sleep(60)"
     body = (f"import subprocess,sys,pathlib,time;subprocess.Popen([sys.executable,'-c',{child!r}])\n"
             f"while not pathlib.Path({str(ready)!r}).exists(): time.sleep(.005)\n")
-    store, row, _, start = fixture(body, limits=SHORT)
+    # Advance only the descendant grace. Wall-clock fsync/thread scheduling
+    # must not accidentally spend SHORT's unrelated 0.3s cleanup deadline.
+    now = [0.]
+    store, row, _, start = fixture(body, limits=SHORT, clock=lambda: now[0])
     entered, release = threading.Event(), threading.Event()
     original = store.mark_running
     def blocked(*args):
         entered.set()
-        assert release.wait(15)
+        assert release.wait(IO_WATCHDOG)
         return original(*args)
     monkeypatch.setattr(store, "mark_running", blocked)
     owner = start()
     try:
-        until(owner, lambda: entered.is_set() and owner.terminate_at is not None)
+        until(owner, lambda: entered.is_set() and owner.root_exit is not None, timeout=IO_WATCHDOG)
+        assert owner.terminate_at is None
+        now[0] = SHORT.descendants + .01
+        owner.tick()
+        assert owner.terminate_at == now[0]
         assert owner.io.kind == "running" and not owner.claim._closed
         assert owner.process.wait_root(0) is not None
     finally:
         release.set()
-    until(owner, lambda: owner.done)
+    until(owner, lambda: owner.done, timeout=IO_WATCHDOG)
     final = store.get(row["job_id"])
     assert final["state"] == "succeeded", json.dumps(
         _stalled_commit_evidence(owner, store, final), indent=2, default=str)
@@ -501,12 +514,24 @@ def test_registry_cannot_mutate_the_ledger_seal_it_is_being_checked_against(fixt
     assert store.get(row["job_id"])["state"] == "refused"
 
 
-def test_recovered_writer_does_not_restore_eof_or_clear_uncertain(fixture, monkeypatch, tmp_path):
+@pytest.mark.parametrize('hold_pending', [False, True])
+def test_recovered_writer_does_not_restore_eof_or_clear_uncertain(fixture, monkeypatch, tmp_path, hold_pending):
     release = tmp_path / "release"
     body = (f"import os,pathlib,time;os.write(1,b'hello')\n"
             f"while not pathlib.Path({str(release)!r}).exists(): time.sleep(.005)\n")
-    store, row, _, start = fixture(body)
+    # This is a sticky-failure/order witness, not a cleanup latency witness.
+    # Product deadlines are exercised separately with explicitly advanced clocks.
+    store, row, _, start = fixture(body, clock=lambda: 0.)
     failed, recover, recovered = threading.Event(), threading.Event(), threading.Event()
+    hold_entered, release_hold = threading.Event(), threading.Event()
+    if not hold_pending:
+        release_hold.set()
+    hold = store.hold_uncertain
+    def pending(*args, **kwargs):
+        hold_entered.set()
+        assert release_hold.wait(IO_WATCHDOG)
+        return hold(*args, **kwargs)
+    monkeypatch.setattr(store, 'hold_uncertain', pending)
     append = LogDisk.append
     def retry(self, *args):
         if not recover.is_set():
@@ -517,11 +542,30 @@ def test_recovered_writer_does_not_restore_eof_or_clear_uncertain(fixture, monke
         return result
     monkeypatch.setattr(LogDisk, "append", retry)
     owner = start()
-    until(owner, lambda: failed.is_set() and owner.uncertain_saved)
-    recover.set()
-    until(owner, lambda: recovered.is_set())
-    release.touch()
-    until(owner, lambda: owner.done)
+    try:
+        # Storage can be pending indefinitely. Local sticky uncertainty, not a
+        # completed ledger fsync, is the condition for recovering the writer.
+        until(owner, lambda: failed.is_set() and owner.reason == 'LOG_UNKNOWN_TAIL:OSError',
+              timeout=IO_WATCHDOG)
+        if hold_pending:
+            until(owner, hold_entered.is_set, timeout=IO_WATCHDOG)
+            assert not owner.uncertain_saved and owner.io.kind == 'hold'
+        recover.set()
+        until(owner, recovered.is_set, timeout=IO_WATCHDOG)
+        assert owner.reason == 'LOG_UNKNOWN_TAIL:OSError' and not owner.claim._closed
+        release.touch()
+        if hold_pending:
+            until(owner, lambda: owner.zero_at is not None and not owner.pump.writer.is_alive(),
+                  timeout=IO_WATCHDOG)
+            # Even a recovered, settled log cannot release the pending owner.
+            owner.tick()
+            assert not owner.done and not owner.claim._closed and not owner.uncertain_saved
+    finally:
+        recover.set()
+        release.touch()
+        release_hold.set()
+    until(owner, lambda: owner.done, timeout=IO_WATCHDOG)
+    assert owner.uncertain_saved
     assert owner.pump.queue.complete and not owner.pump.disk.snapshot["complete"]
     assert store.get(row["job_id"])["state"] == "uncertain"
     assert r.JobLogs(store, row["job_id"]).read_page()["log_status"] == "unknown_tail"

@@ -21,7 +21,7 @@ from . import receipts, win32
 from .launch_spec import reconstruct
 from .log_service import JobLogs
 from .logs import LogPump
-from .store import JobRefused, JobStore
+from .store import JobRefused, JobStore, LockBusy
 
 
 @dataclass(frozen=True)
@@ -38,10 +38,14 @@ class Limits:
     cleanup: float = 5
     persistence: float = 5
     refresh: float = 1
+    # How long refresh reads may keep missing the admission lock before the
+    # runner stops vouching for the job.
+    refresh_lock: float = 60
 
     def __post_init__(self):
         for name, maximum in (("poll", .25), ("descendants", 10), ("termination", 30),
-                              ("drain", 5), ("cleanup", 5), ("persistence", 5), ("refresh", 2)):
+                              ("drain", 5), ("cleanup", 5), ("persistence", 5), ("refresh", 2),
+                              ("refresh_lock", 60)):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= maximum:
                 raise ValueError("Invalid runner budget: " + name)
@@ -63,6 +67,24 @@ class _IO:
         self.thread.start()
 
 
+@dataclass(frozen=True)
+class _WatcherRefresh:
+    """Owned worker result; delivery is established only after its commit returns."""
+    row: dict
+    delivered: bool
+
+
+# A refresh whose reads couldn't get the admission lock in time. They write
+# nothing, so this is latency, not a failed save.
+_REFRESH_DEFERRED = object()
+
+
+@dataclass(frozen=True)
+class _WatcherPublished:
+    """Receipt publication completed after safely adopting a late intent."""
+    row: dict
+
+
 class Runner:
     """Live claimed ownership; call tick repeatedly or run in a dedicated host.
 
@@ -74,21 +96,29 @@ class Runner:
     def __init__(self, store, claim, *, limits=Limits(), clock=time.monotonic):
         self.store, self.claim, self.limits, self.clock = store, claim, limits, clock
         self.process = self.pump = self.spec = self.io = None
-        self.row = None
+        # Capture at the claim commit, before concurrent intent can advance it.
+        snapshot=getattr(claim,'_claimed_snapshot',None)
+        self.row = dict(snapshot) if type(snapshot) is dict else None
         self.version, self.phase, self.reason, self.done = 2, "claimed", None, False
         self.root_exit = self.zero_at = self.cleanup_at = self.terminate_at = None
         self.running_saved = self.uncertain_saved = self.published = self.terminal = False
         self.cancelled = False
         self.watcher_start_observer = None
+        self.stop_launch = None
+        self.stop_delivered = False
+        # Live history belongs to this retained runner, never reconstructed from
+        # absent artifacts after restart or reset after a failed operation.
+        self.stop_attempted = False
         self.next_refresh = 0
         self.hold_after = 0
+        self.refresh_deferred_since = None
 
     @classmethod
     def start(cls, store, job_id, nonce, *, registry=None, watcher_start_observer=None,
               limits=Limits(), clock=time.monotonic):
         """Claim once, prepare logs and revalidate before one native birth.
 
-        A v2 watcher also requires its own trusted watcher_start_observer. This
+        A v2/v3 watcher also requires its own trusted watcher_start_observer. This
         runner owns its cleanup until actual exit; never pass a shared server
         observer. Missing fresh authority refuses, with no zero-argument fallback.
         The trusted registry must use this same observer for reconstruction;
@@ -115,15 +145,30 @@ class Runner:
             # This is separate from the server's admission observation. The
             # runner owns this observer/cleanup for its one claim; command JSON
             # cannot select it. Missing adapters refuse even if admission passed.
+            arguments = owner.spec.arguments
+            prepared = None
             if owner.spec.watcher_start is not None:
                 from . import watcher_gate
                 owner.watcher_start_observer = watcher_gate.require_observer(watcher_start_observer)
+                if owner.spec.watcher_stop is not None:
+                    from ..watcher_stop_launch import prepare_stop_launch
+                    # Finish expensive derivation before the final native/root
+                    # observation. Fence its job-directory identity at birth.
+                    prepared = owner.watcher_start_observer._prepare_registry(
+                        lambda deadline, cancelled: prepare_stop_launch(owner.spec, command,
+                            home=store.path, identity=store.identity,
+                            job_id=claim.job_id, nonce=claim.nonce))
+                    arguments = prepared.arguments
+                    owner.stop_launch = prepared
                 proof = watcher_gate.fresh_proof(owner.watcher_start_observer, owner.spec.watcher_start)
-                store.check_before_create(claim, owner.version)
+                if prepared is None:
+                    store.check_before_create(claim, owner.version)
+                else:
+                    store.check_before_create(claim, owner.version, job_identity=prepared.job_identity)
                 watcher_gate.consume(proof, owner.spec.watcher_start)
             attempted = True
             spec = owner.spec
-            owner.process = win32.launch(job_id, spec.executable, spec.arguments,
+            owner.process = win32.launch(job_id, spec.executable, arguments,
                 cwd=spec.cwd, environment=dict(spec.environment))
             owner.pump = LogPump(owner.process.stdout, disk, sticky_failure=True)
             owner.pump.start()
@@ -135,6 +180,24 @@ class Runner:
             no_birth = not attempted or (isinstance(exc, win32.NativeLaunchError)
                 and not exc.child_created and not isinstance(exc, win32.JobCollision))
             if owner.process is None and no_birth:
+                if not attempted and owner.row is not None:
+                    try:
+                        current=store.get(job_id)
+                        if (current['stop_requested_ms'] is not None
+                                and current['state_version']==owner.version+1):
+                            exception_class=type(exc).__name__
+                            def finish_stop():
+                                observer=owner.watcher_start_observer
+                                if observer is not None and not observer.close(): observer.wait_closed()
+                                from .prebirth_stop import finish_claimed_stop
+                                return finish_claimed_stop(store,claim,owner.row,attempted=attempted,
+                                                           pre_attempt_exception=exception_class)
+                            owner.phase='stopping_before_birth'
+                            owner._dispatch('prebirth_stop',finish_stop)
+                            return owner
+                    except Exception:
+                        owner._uncertain('PREBIRTH_STOP_SETUP_FAILED')
+                        return owner
                 try:
                     owner.row = store.refuse_before_create(claim, 2, reason=type(exc).__name__ + ":" + str(exc))
                     owner.terminal = True
@@ -174,6 +237,57 @@ class Runner:
         return self.store.hold_uncertain(self.claim.job_id, self.claim.nonce, row["state_version"],
             actor=f"runner:{self.claim.runner.pid}:{self.claim.runner.created_at}", reason=self.reason)
 
+    def _refresh(self):
+        """Read/adopt/deliver in the single retained worker, never the native tick.
+
+        V3 refresh accepts only an unchanged authenticated snapshot or the exact
+        intent transition. Every other generation/state change still fences us.
+        Pre-birth intent and mark_running races retain their existing uncertainty
+        behavior until their separate receipt branches can prove those outcomes.
+        """
+        try:
+            current = self.store.get(self.claim.job_id)
+        except LockBusy:
+            return _REFRESH_DEFERRED
+        if self.spec is None or self.spec.watcher_stop is None:
+            return current
+        if current != self.row:
+            from .stop_delivery import deliver_stop_intent
+            self.stop_attempted = True
+            return _WatcherRefresh(deliver_stop_intent(self.store,self.claim,self.row,self.stop_launch),True)
+        from ...database import dal
+        try:
+            with self.store._home(job_id=self.claim.job_id), dal.connection_scope(self.store.database,readonly=True) as db:
+                final = dict(self.store._claimed_row(db,self.claim,self.version,'running'))
+        except LockBusy:
+            return _REFRESH_DEFERRED
+        if final != current:
+            raise JobRefused('STOP_REFRESH_FENCED')
+        return _WatcherRefresh(final,self.stop_delivered)
+
+    def _publish(self):
+        """Handle a known undispatched late intent using native/log proof in the worker."""
+        row=self.row
+        adopted=False
+        if self.spec.watcher_stop is not None and self.store.get(self.claim.job_id)!=row:
+            from .stop_undelivered import record_undelivered_exit
+            row=record_undelivered_exit(self.store,self.claim,row,self.process,self.pump,
+                                       attempted=self.stop_attempted)
+            adopted=True
+        result=receipts.publish(self.store,self.claim,row['state_version'],
+                               self.process,self.pump,outcome_mapper=self.spec.outcome_mapper)
+        return _WatcherPublished(row) if adopted else result
+
+    def _finalize(self):
+        """Reconcile one exact late intent without importing or overwriting old proof."""
+        row=self.row
+        if self.spec.watcher_stop is not None and self.store.get(self.claim.job_id)!=row:
+            from .late_receipt import republish_after_late_intent
+            row=republish_after_late_intent(self.store,self.claim,row,self.process,self.pump,
+                attempted=self.stop_attempted,outcome_mapper=self.spec.outcome_mapper)
+        return self.store.finalize(self.claim,row['state_version'],self.process,self.pump,
+                                   outcome_mapper=self.spec.outcome_mapper)
+
     def _collect(self, now):
         op = self.io
         if op is None:
@@ -195,12 +309,31 @@ class Runner:
             self.next_refresh = now + self.limits.poll
             self.hold_after = now + self.limits.poll
             return
+        if op.kind == "refresh" and op.value is _REFRESH_DEFERRED:
+            # Stop delivery writes, so its LockBusy stays a failure above. A
+            # refresh read that misses the lock retries next tick: on
+            # 2026-12-30 one 5-second miss left a healthy watcher uncertain,
+            # and the console could neither stop nor re-check it.
+            if self.refresh_deferred_since is None:
+                self.refresh_deferred_since = op.started
+            if now - self.refresh_deferred_since >= self.limits.refresh_lock:
+                self._uncertain("REFRESH_LOCK_UNAVAILABLE")
+                self.hold_after = now + self.limits.poll
+            self.next_refresh = now + self.limits.refresh
+            return
         if op.kind == "publish":
+            if isinstance(op.value,_WatcherPublished):
+                self.row=op.value.row
+                self.version=self.row['state_version']
             self.published = True
         elif op.kind == "release":
             self.done = True
         else:
-            self.row = op.value
+            if op.kind == 'refresh' and isinstance(op.value,_WatcherRefresh):
+                self.stop_delivered = op.value.delivered
+                self.row = op.value.row
+            else:
+                self.row = op.value
             self.version = self.row["state_version"]
             if op.kind == "running":
                 self.running_saved = True
@@ -209,8 +342,13 @@ class Runner:
             elif op.kind == "finalize":
                 self.terminal = True
                 self.phase = self.row["state"]
+            elif op.kind == 'prebirth_stop':
+                self.terminal = True
+                self.phase = self.row['state']
             elif op.kind == "refresh":
-                if self.row["state"] != "running" or self.row["stop_requested_ms"] is not None:
+                self.refresh_deferred_since = None
+                if (self.row["state"] != "running" or
+                        self.row["stop_requested_ms"] is not None and not self.stop_delivered):
                     # A request is not an accepted interruption gate. Wait policy
                     # never terminates a live writing root, including on log loss.
                     self._uncertain("STOP_OR_STATE_RECHECK_REQUIRED")
@@ -233,6 +371,11 @@ class Runner:
             return False
         if active != 0:
             if now - self.root_exit >= self.limits.descendants and self.terminate_at is None:
+                if self.spec is not None and self.spec.watcher_stop is not None:
+                    # Graceful policy never escalates to killing descendants.
+                    # Continue native supervision and retain ownership to zero.
+                    self._uncertain('WATCHER_DESCENDANTS_REQUIRE_RECHECK')
+                    return False
                 self.terminate_at = now
                 try:
                     self.process.terminate()
@@ -300,14 +443,12 @@ class Runner:
         elif settled and self.running_saved and self.reason is None:
             if not self.published:
                 self.phase = "publishing"
-                self._dispatch("publish", lambda: receipts.publish(self.store, self.claim, self.version,
-                    self.process, self.pump, outcome_mapper=self.spec.outcome_mapper))
+                self._dispatch("publish", self._publish)
             else:
                 self.phase = "finalizing"
-                self._dispatch("finalize", lambda: self.store.finalize(self.claim, self.version,
-                    self.process, self.pump, outcome_mapper=self.spec.outcome_mapper))
+                self._dispatch("finalize", self._finalize)
         elif self.running_saved and self.reason is None and now >= self.next_refresh:
-            self._dispatch("refresh", lambda: self.store.get(self.claim.job_id))
+            self._dispatch("refresh", self._refresh)
 
     def run(self):
         """Keep the dedicated runner alive until every owned resource settles."""
@@ -353,10 +494,21 @@ def main(argv=None):
     # environment, entry source, schema, a now-disallowed path) makes
     # reconstruction differ from the seal, so the claim refuses; nothing relaunches.
     from ..launch_registry import LaunchRegistry
-    registry = LaunchRegistry(state.config.paths, state.config.python_executable)
-    runner = Runner.start(JobStore(state), args.job_id, args.nonce, registry=registry.reconstruct)
-    row = runner.run()
-    return 0 if row and row["state"] == "succeeded" else 2
+    from ..registry_bindings import RegistryBindings
+    from ..watcher_observer import WatcherObserver
+    observer = WatcherObserver()  # private to this host; never the server's
+    try:
+        registry = LaunchRegistry(state.config.paths, state.config.python_executable,
+                                  fixed=state.config.fixed_values)
+        bindings = RegistryBindings(registry, observer)
+        runner = Runner.start(JobStore(state), args.job_id, args.nonce,
+                              registry=bindings.reconstruct, watcher_start_observer=observer)
+        row = runner.run()
+        return 0 if row and row["state"] == "succeeded" else 2
+    finally:
+        # Also retain failed startup/reconstruction work before process exit.
+        if not observer.close():
+            observer.wait_closed()
 
 
 if __name__ == "__main__":

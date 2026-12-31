@@ -160,24 +160,35 @@ def test_tool_routes_require_a_session_and_csrf(web, library):
 def test_list_and_detail(web):
     app, auth, _ = web
     tools = call(app, "GET", "/api/tools", headers=auth).json["tools"]
-    # The watcher's preview has a backend (comic #275) but its Start doesn't
-    # yet: previewable, not launchable, so the page offers Preview without Run.
+    # Both reviewed launch paths are offered; the watcher uses dedicated routes.
     assert {t["id"]: (t["launchable"], t["previewable"]) for t in tools} == {
-        "maintenance": (True, True), "watcher": (False, True)}
+        "maintenance": (True, True), "watcher": (True, True)}
     detail = call(app, "GET", "/api/tools/maintenance", headers=auth).json
     assert detail["defaults"]["dry_run"] is True and detail["schema"]["id"] == "maintenance"
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
 
 
-def test_watcher_preview_requires_observer_and_runs_remain_unavailable(web):
-    # Preview now has a separate bounded backend, absent in this fixture.
-    # Runs must still refuse before even entering the supervisor.
+def test_an_unwired_schema_is_not_offered_as_launchable(web, monkeypatch):
+    from comic_automation.web.tool_schema import validate_tool
+    app, auth, _ = web
+    # A valid schema alone must not grant either generic or dedicated launch.
+    raw = dict(app.tools.tools['maintenance'].raw, id='unwired', label='Unwired fixture')
+    monkeypatch.setitem(app.tools.tools, 'unwired', validate_tool(raw))
+    listed = {t['id']: t for t in call(app, 'GET', '/api/tools', headers=auth).json['tools']}
+    detail = call(app, 'GET', '/api/tools/unwired', headers=auth).json['tool']
+    assert listed['unwired'] == detail
+    assert (detail['launchable'], detail['previewable']) == (False, False)
+
+
+def test_watcher_preview_and_start_require_the_trusted_observer(web):
+    # Both bounded paths need the server's observer, absent in this fixture.
+    # Refuse before entering its maintenance-only fake supervisor.
     app, auth, csrf = web
     pv = call(app, "POST", "/api/tools/watcher/preview", headers=post_headers(auth, csrf), body={"params": {}})
     assert pv.status == 503 and pv.json["error"] == "TOOL_UNAVAILABLE"
     run = call(app, "POST", "/api/tools/watcher/runs", headers=post_headers(auth, csrf),
                body={"params": {}, "seal_digest": "0" * 64, "confirm_normal_run": True})
-    assert run.status == 404 and run.json["error"] == "UNKNOWN_TOOL"
+    assert run.status == 503 and run.json["error"] == "TOOL_UNAVAILABLE"
     assert app.jobs.submitted == []
 
 
