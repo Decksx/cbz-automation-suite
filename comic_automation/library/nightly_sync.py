@@ -98,9 +98,11 @@ def missing_cap(current: int, config: Config) -> int:
     """The most current locations one root may lose in a night.
 
     A larger number almost always means a reorganisation or an unplugged
-    drive rather than ordinary deletes, so it waits for a person.
+    drive rather than ordinary deletes, so it waits for a person. The share
+    is rounded to the nearest whole number with halves rounding up (so
+    4,962 gives 50, not 49), the rule stated on board 314.
     """
-    return max(config.cap_minimum, int(current * config.cap_fraction))
+    return max(config.cap_minimum, int(current * config.cap_fraction + 0.5))
 
 
 def run_night(config: Config) -> dict:
