@@ -183,6 +183,25 @@ def test_a_case_only_rename_is_planned_under_its_disk_spelling(lib):
     assert cs.changed_scopes(db, root, batch_id=batch, since=False).planned == ["Alpha"]
 
 
+def test_a_rename_event_plans_its_destination_folder(lib):
+    """A rename's source_path is the old place and destination_path the new
+    one. Reading only the source leaves the destination unplanned: on a
+    case-sensitive volume even a case-only rename does that (connector P2 on
+    719b7aa). Here the old folder is genuinely gone, so the destination can
+    only come from destination_path. One event, counted once."""
+    root, db = lib
+    with database_connection(db) as connection:
+        start = connection.execute("SELECT COALESCE(MAX(id), 0) FROM file_events").fetchone()[0]
+        connection.execute(
+            "INSERT INTO file_events(event_type, source_path, destination_path) VALUES ('renamed', ?, ?)",
+            (str(root / "Retired" / "Beta 01.cbz"), str(root / "Beta" / "Beta 01.cbz")))
+        body = {**COMPLETE, "start_event_id": start, "end_event_id": start + 1}
+        batch = connection.execute("INSERT INTO source_batches(source_path, status, details_json) VALUES (?, ?, ?)",
+                                   (str(root), "completed", json.dumps(body))).lastrowid
+    chosen = cs.changed_scopes(db, root, batch_id=batch, since=False)
+    assert (chosen.planned, chosen.gone, chosen.events) == (["Beta"], ["Retired"], 1)
+
+
 def test_a_commit_during_the_read_refuses_the_selection(lib, monkeypatch):
     """Another connection commits inside the guarded read window (through the
     module's quick_check binding); data_version moves and the read is refused."""

@@ -45,13 +45,19 @@ def _identity(value) -> dict:
 
 
 def _proof(store, row, claim, process, pump) -> tuple[int, dict]:
+    """Require Stop provenance, then fresh native/log finality under the live claim."""
+    if row["stop_requested_ms"] is not None:
+        from .stop_receipt import born_stop_evidence
+        born_stop_evidence(store,row)
+    return _native_log_proof(store,row,claim,process,pump)
+
+
+def _native_log_proof(store, row, claim, process, pump) -> tuple[int, dict]:
     """Observe the retained native owner and its actual completed log threads.
 
     Only already-settled threads qualify. Calling LogPump.join(0) here would
     request cancellation of live work, so this is deliberately observational.
     """
-    if row["stop_requested_ms"] is not None:
-        raise JobRefused("RECEIPT_STOP_EVIDENCE_REQUIRED")
     if (not isinstance(process, ContainedProcess) or not isinstance(pump, LogPump)
             or pump.source is not process.stdout
             or process.identity.pid != row["child_pid"]
@@ -105,12 +111,27 @@ def _outcome(mapper, code: int) -> str:
     return value
 
 
+def _bound_document(store,row,claim,process,code,logs,ended_ms,outcome):
+    """Keep v1 without console intent; bind proven born-child Stop to protocol v2."""
+    result=_document(row,claim,process,code,logs,ended_ms,outcome)
+    if row['stop_requested_ms'] is not None:
+        from .stop_receipt import born_stop_evidence
+        evidence=born_stop_evidence(store,row)
+        proof_time=evidence.get('no_delivery_recorded_ms',evidence['delivered_ms'])
+        if result['ended_ms']<proof_time:
+            raise JobRefused('EXIT_RECEIPT_PREDATES_STOP')
+        result.update(version=2,kind='child_exit',state_identity=list(store.identity),
+                      stop={'requested':True,'delivered':evidence['delivery_event_seq'] is not None},stop_evidence=evidence)
+    return result
+
+
 def publish(store, claim, version: int, process, pump, *, outcome_mapper=None) -> dict:
     """Fsync and atomically publish a complete receipt under a live running claim.
 
     The trusted outcome mapper supplies succeeded/failed and is required again
-    at finalization. A receipt never selects its own outcome. Stopped results
-    need policy/delivery evidence not implemented in this checkpoint and refuse.
+    at finalization. A receipt never selects its own outcome. Born v3 children
+    with proven console intent/delivery use protocol v2, retaining normal exit
+    outcomes. Pre-birth and incomplete Stop provenance still refuse.
     This synchronous persistence API does not supervise or bound stalled I/O;
     the runner keeps native polling responsive independently.
     A failed publication leaves the running row holding admission.
@@ -120,7 +141,7 @@ def publish(store, claim, version: int, process, pump, *, outcome_mapper=None) -
         with dal.connection_scope(store.database, readonly=True) as db:
             row = dict(store._claimed_row(db, claim, version, "running"))
         code, logs = _proof(store, row, claim, process, pump)
-        receipt = _document(row, claim, process, code, logs, store.clock_ms(), _outcome(outcome_mapper, code))
+        receipt = _bound_document(store,row, claim, process, code, logs, store.clock_ms(), _outcome(outcome_mapper, code))
         payload = _json(receipt).encode()
         root = store.path / "jobs" / claim.job_id
         target, temporary = root / "exit.json", root / "exit.json.tmp"
@@ -160,7 +181,7 @@ def read_for_finalization(store, row, claim, process, pump, outcome_mapper) -> t
         if not isinstance(receipt, dict):
             raise ValueError("Not an object")
         code, logs = _proof(store, row, claim, process, pump)
-        expected = _document(row, claim, process, code, logs,
+        expected = _bound_document(store,row, claim, process, code, logs,
                              receipt.get("ended_ms"), _outcome(outcome_mapper, code))
         if raw != _json(expected).encode():
             raise JobRefused("EXIT_RECEIPT_MISMATCH")
@@ -180,8 +201,9 @@ def read_for_recovery(store, row, outcome_mapper) -> tuple[dict, str]:
     state_dir.check_private(store.path, [root, root / "exit.json.tmp"])
     if os.path.lexists(root / "exit.json.tmp"):
         raise JobRefused("ORPHAN_EXIT_RECEIPT_TEMP")
-    if row["stop_requested_ms"] is not None:
-        raise JobRefused("RECEIPT_STOP_EVIDENCE_REQUIRED")
+    if row['stop_requested_ms'] is not None:
+        from .stop_receipt import born_stop_evidence
+        born_stop_evidence(store,row)
     store._command_document(row, _read(store, root / "command.json", MAX_COMMAND_BYTES))
     raw = _read(store, root / "exit.json", MAX_RECEIPT_BYTES)
     index_raw = _read(store, root / "log" / "index.json", MAX_INDEX_BYTES)
@@ -203,7 +225,7 @@ def read_for_recovery(store, row, outcome_mapper) -> tuple[dict, str]:
             raise ValueError("Foreign named job")
         logs = dict(reader_settled=True, writer_settled=True, complete=True,
             read_offset=index["offset"], durable_offset=index["offset"], index_sha256=_digest(index_raw))
-        expected = _document(row, SimpleNamespace(job_id=row["job_id"], nonce=row["nonce"], runner=runner),
+        expected = _bound_document(store,row, SimpleNamespace(job_id=row["job_id"], nonce=row["nonce"], runner=runner),
             SimpleNamespace(identity=child, name=row["job_object_name"]), code, logs,
             doc.get("ended_ms"), _outcome(outcome_mapper, code))
         if raw != _json(expected).encode():

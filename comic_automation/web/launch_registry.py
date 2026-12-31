@@ -127,13 +127,23 @@ def exit_code_outcome(code: int) -> str:
     return "succeeded" if code == 0 else "failed"
 
 
+# config.py's fallback when neither console.toml nor the environment names one.
+DEFAULT_NUMBER_STYLE_REGISTRY = str(Path(__file__).resolve().parents[2] / "config" / "number-styles.json")
+
+
 class LaunchRegistry:
     """Build and rebuild launch specifications for the supported tools."""
 
     def __init__(self, paths: Mapping[str, tuple[str, ...]], python_executable: str = "", *,
                  schema_dir: Path = SCHEMA_DIR, environ: Mapping[str, str] | None = None,
-                 operator: str | None = None, fs: Mapping[str, Any] | None = None):
+                 operator: str | None = None, fs: Mapping[str, Any] | None = None,
+                 fixed: Mapping[str, str] | None = None):
         self.paths = {role: tuple(roots) for role, roots in paths.items()}
+        # Configuration values for ``fixed`` parameters (ConsoleConfig.fixed_values).
+        # The browser can never supply one; resolve_params refuses it. Without a
+        # configuration (tests, tools) the registry is the repo default, the same
+        # fallback load_console_config uses; the server and runner always pass theirs.
+        self.fixed = {"naming.number_style_registry": DEFAULT_NUMBER_STYLE_REGISTRY, **(fixed or {})}
         self.schema_dir = Path(schema_dir)
         self.tools = load_registry(self.schema_dir)
         self.python_executable = python_executable
@@ -186,7 +196,7 @@ class LaunchRegistry:
     def _resolved(self, tool: Tool, supplied: Mapping[str, Any]) -> dict[str, Any]:
         """Resolve/validate parameters without filesystem I/O or parser imports."""
         try:
-            return resolve_params(tool, supplied)
+            return resolve_params(tool, supplied, self.fixed)
         except ArgvError as exc:
             # ArgvError messages start with '<tool>.<key>:' for a parameter fault.
             where = str(exc).split(":", 1)[0]
@@ -217,7 +227,7 @@ class LaunchRegistry:
         """Rebuild only saved argv through a fresh contained parser in the worker.
 
         No browser parameters or cached namespace are authority. The result is
-        checked against the complete v2 seal before the final root recheck.
+        checked against the complete v2/v3 seal before the final root recheck.
         This trusted seam neither admits nor registers watcher launch routes.
         """
         if not isinstance(command, Mapping):
@@ -225,8 +235,15 @@ class LaunchRegistry:
         saved = copy.deepcopy(dict(command))
         seal = saved.get("seal")
         if (saved.get("tool_id") != "watcher" or not isinstance(seal, Mapping)
-                or type(seal.get("version")) is not int or seal["version"] != 2):
+                or type(seal.get("version")) is not int or seal["version"] not in (2,3)):
             raise JobRefused("INVALID_COMMAND")
+        if seal['version'] == 3:
+            from .jobs.launch_spec import WatcherStopBinding
+            WatcherStopBinding.from_document(seal.get('watcher_stop'))
+            if seal.get('stop_policy') != 'watcher-graceful-v1':
+                raise JobRefused('INVALID_COMMAND')
+        elif 'watcher_stop' in seal or seal.get('stop_policy') != 'wait':
+            raise JobRefused('INVALID_COMMAND')
         if (saved.get("kind") != "service" or saved.get("readonly") is not False
                 or saved.get("dry_run") is not False or saved.get("effects") != ["service"]):
             raise JobRefused("WATCHER_START_CLASSIFICATION_CHANGED")
@@ -360,7 +377,14 @@ class LaunchRegistry:
                 stop=metadata[0].raw["stop"], watch_folder=prepared.watch_folder)
             return WatcherPreview(result, _json(response).encode("utf-8"))
 
-        return _prepare_watcher(observer, template, project=project if preview or command is not None else None)
+        from .jobs.launch_spec import WatcherStopBinding
+        # New jobs opt into graceful Stop. Reconstruction keeps the saved
+        # generation so existing wait-only watchers are never upgraded in place.
+        stop_binding = WatcherStopBinding() if command is None else None
+        if command is not None and command['seal']['version'] == 3:
+            stop_binding = WatcherStopBinding.from_document(command['seal']['watcher_stop'])
+        return _prepare_watcher(observer, template, project=project if preview or command is not None else None,
+                                stop_binding=stop_binding)
 
     def spec(self, tool: Tool, values: Mapping[str, Any]) -> LaunchSpec:
         interpreter = self.interpreter()

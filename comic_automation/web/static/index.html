@@ -29,13 +29,18 @@
       <section id="watcher" class="card" aria-labelledby="watcher-heading" aria-busy="false">
         <div class="jobs-toolbar">
           <h2 id="watcher-heading">Watcher <span id="watcher-state" class="pill">Not checked</span></h2>
-          <button id="watcher-refresh" type="button" disabled>Check now</button>
+          <span>
+            <button id="watcher-stop" type="button" hidden>Stop watcher</button>
+            <button id="watcher-refresh" type="button" disabled>Check now</button>
+          </span>
         </div>
         <p id="watcher-status" class="hint" role="status">Sign in to check the watcher.</p>
         <p id="watcher-notice" class="notice" role="alert" hidden></p>
+        <p id="watcher-stop-error" class="notice" role="alert" hidden></p>
+        <p id="watcher-stop-note" class="hint" role="status" hidden></p>
         <p id="watcher-history" class="hint" hidden></p>
         <dl id="watcher-facts" class="facts"></dl>
-        <p class="hint">Read-only: starting and stopping the watcher from here comes later.</p>
+        <p class="hint">Start the watcher from Tools below. Stop appears here for a watcher this console started.</p>
       </section>
       <section id="tools" class="card" aria-labelledby="tools-heading" aria-busy="false">
         <h2 id="tools-heading">Run a tool</h2>
@@ -49,21 +54,17 @@
           <h3 id="tool-title"></h3>
           <p id="tool-description" class="hint"></p>
           <div id="tool-fields"></div>
-          <div class="actions"><button id="tool-preview" type="submit">Preview command</button></div>
+          <div class="actions"><button id="tool-run" type="button" disabled>Run</button>
+            <button id="tool-preview" type="submit">Preview command</button></div>
         </form>
         <section id="tool-preview-panel" aria-labelledby="tool-preview-heading" hidden>
-          <h3 id="tool-preview-heading" tabindex="-1">Preview</h3>
+          <h3 id="tool-preview-heading" tabindex="-1">Command</h3>
           <p><span id="tool-mode" class="pill"></span></p>
-          <p class="hint">The exact command the console will run:</p>
+          <p class="hint">The exact command the console runs:</p>
           <pre id="tool-command" class="command" tabindex="0" aria-label="Command to run"></pre>
           <p id="tool-watch-folder-row" hidden>Watch folder (set in the watcher's own settings, not here):
             <code id="tool-watch-folder"></code></p>
           <p id="tool-stop" class="hint"></p>
-          <div id="tool-confirm-row" class="field check" hidden>
-            <input type="checkbox" id="tool-confirm">
-            <label for="tool-confirm">I understand this normal run changes files in the library.</label>
-          </div>
-          <div class="actions"><button id="tool-run" type="button" disabled>Run</button></div>
         </section>
       </section>
       <section id="jobs" class="card" aria-labelledby="jobs-heading" aria-busy="false">

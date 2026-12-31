@@ -175,15 +175,16 @@ def _previews(page):
     return seen
 
 
-def test_run_sends_exactly_the_previewed_values_once(console, browser):
+def test_one_click_on_run_sends_the_values_on_screen_once(console, browser):
+    """David, 2026-12-31: no required preview. Run builds the command for the
+    settings on screen and starts it in one click; Preview only shows it."""
     session, series = console
     page = _page(browser, session, viewport={"width": 1280, "height": 900})
     try:
         previews = _previews(page)
         sent = _record(page, "/api/tools/maintenance/runs",
                        [lambda route: route.fulfill(status=202, json={"job_id": "01TESTJOB"})])
-        # Maintenance is launchable and the watcher previewable only, so both
-        # are offered and maintenance (first by id) is the one loaded. This test
+        # Both tools are offered; maintenance (first by id) is loaded. This test
         # never picks the watcher: its preview would observe the real machine.
         expect(page.locator("#tool-pick-row")).to_be_visible()
         assert page.eval_on_selector_all("#tool-pick option", "(os) => os.map((o) => o.value)") == [
@@ -191,62 +192,50 @@ def test_run_sends_exactly_the_previewed_values_once(console, browser):
         expect(page.locator("#tool-pick")).to_have_value("maintenance")
         assert page.evaluate("[...document.querySelectorAll('#tools input, #tools select')]"
                              ".every((e) => e.labels.length > 0)")
+        assert page.locator("#tool-confirm").count() == 0
         page.fill("#tool-root", str(series))
         # Unchecking then rechecking a stage must not reorder the sealed list.
         page.click("#tool-stages-sanitize")
         page.click("#tool-stages-sanitize")
-        _preview(page)
+        _preview(page)                                          # optional: shows the command
         expect(page.locator("#tool-mode")).to_have_text("DRY RUN: CHANGES NOTHING")
         expect(page.locator("#tool-preview-heading")).to_be_focused()
         command = page.locator("#tool-command").inner_text()
         assert "-m scripts.cbz_workflows maintenance" in command and "--dry-run" in command
         assert str(series) in command
-        expect(page.locator("#tool-confirm-row")).to_be_hidden()
-        expect(page.locator("#tool-run")).to_be_enabled()
 
-        # Any edit spends the preview: Run can't send values that weren't previewed.
+        # An edit hides that command, and Run doesn't need a fresh preview.
         page.select_option("#tool-workers", "4")
         expect(page.locator("#tool-preview-panel")).to_be_hidden()
-        expect(page.locator("#tool-run")).to_be_disabled()
-        expect(page.locator("#tools-status")).to_have_text("Settings changed. Preview again before running.")
-        _preview(page)
-        expect(page.locator("#tool-command")).to_contain_text("--workers 4")
-
+        expect(page.locator("#tool-run")).to_be_enabled()
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.click("#tool-run")
         expect(page.locator("#tools-status")).to_have_text("Job 01TESTJOB started. It's open in Jobs below.")
+        expect(page.locator("#tool-command")).to_contain_text("--workers 4")   # what was started
+        assert len(previews) == 2
         assert sent == [{
             "params": {"root": str(series), "dry_run": True, "stages": STAGES, "sort": "newest",
                        "full_rescan": False, "restart": False, "rules": [], "metadata_dedupe": True,
                        "names_only": False, "workers": "4"},
             "seal_digest": previews[-1]["seal_digest"], "confirm_normal_run": False}]
-        # The preview is spent: neither the button nor a dispatched click sends again.
-        expect(page.locator("#tool-preview-panel")).to_be_hidden()
-        expect(page.locator("#tool-run")).to_be_disabled()
-        page.evaluate("document.querySelector('#tool-run').dispatchEvent(new MouseEvent('click'))")
-        expect(page.locator("#tools-status")).to_have_text("Job 01TESTJOB started. It's open in Jobs below.")
-        assert len(sent) == 1
     finally:
         page.context.close()
 
 
-def test_a_value_changed_without_an_event_is_not_run(console, browser):
-    """Script and some autofill set values without firing input/change, so the
-    panel stays up; Run compares the form with the preview and refuses itself."""
+def test_run_uses_a_value_set_without_an_event(console, browser):
+    """Script and some autofill set values without firing input/change. Run
+    reads the form when it's clicked, so it starts what's on screen."""
     session, series = console
     page = _page(browser, session)
     try:
         sent = _record(page, "/api/tools/maintenance/runs",
-                       [lambda route: route.fulfill(status=202, json={"job_id": "01NEVER"})])
+                       [lambda route: route.fulfill(status=202, json={"job_id": "01EVENTLESS"})])
         page.fill("#tool-root", str(series))
-        _preview(page)
-        expect(page.locator("#tool-run")).to_be_enabled()
         page.evaluate("document.querySelector('#tool-workers').value = '2'")
         page.click("#tool-run")
-        expect(page.locator("#tools-status")).to_have_text("Settings changed. Preview again before running.")
-        expect(page.locator("#tool-preview-panel")).to_be_hidden()
-        assert sent == []
+        expect(page.locator("#tools-status")).to_have_text("Job 01EVENTLESS started. It's open in Jobs below.")
+        assert len(sent) == 1 and sent[0]["params"]["workers"] == "2"
     finally:
         page.context.close()
 
@@ -263,6 +252,13 @@ def test_a_refused_path_is_shown_beside_its_field(console, browser, tmp_path):
         expect(page.locator("#tool-root")).to_be_focused()
         assert "tool-root-error" in page.locator("#tool-root").get_attribute("aria-describedby")
         expect(page.locator("#tool-preview-panel")).to_be_hidden()
+        # Run builds the same command first, so it's refused the same way.
+        sent = _record(page, "/api/tools/maintenance/runs",
+                       [lambda route: route.fulfill(status=202, json={"job_id": "01NEVER"})])
+        page.click("#tool-run")
+        expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
+        expect(error).to_have_text("This folder isn't inside a configured library folder.")
+        assert sent == []
         page.fill("#tool-root", str(series))
         _preview(page)
         expect(page.locator("#tool-mode")).to_have_text("DRY RUN: CHANGES NOTHING")
@@ -272,9 +268,10 @@ def test_a_refused_path_is_shown_beside_its_field(console, browser, tmp_path):
         page.context.close()
 
 
-def test_a_normal_run_needs_confirmation_and_shows_the_servers_refusal(console, browser):
-    """The run reply is the server's own INCOMPATIBLE body (watcher unknown, M4c).
-    It is intercepted because a real submit from inside a Job Object (this shell,
+def test_a_normal_run_starts_in_one_click_and_shows_the_servers_refusal(console, browser):
+    """No confirmation checkbox: the click on Run is the confirmation. The run
+    reply is the server's own INCOMPATIBLE body (watcher unknown, M4c). It is
+    intercepted because a real submit from inside a Job Object (this shell,
     CI) refuses earlier with DETACHED_RUNNER_PARENT_IN_JOB; the real job list
     still proves nothing was admitted."""
     session, series = console
@@ -284,27 +281,16 @@ def test_a_normal_run_needs_confirmation_and_shows_the_servers_refusal(console, 
             status=409, json={"error": "INCOMPATIBLE", "message": _MESSAGES["INCOMPATIBLE"]})])
         page.fill("#tool-root", str(series))
         page.click("#tool-dry_run")
-        _preview(page)
-        expect(page.locator("#tool-mode")).to_have_text("NORMAL RUN: CHANGES FILES")
-        assert "--dry-run" not in page.locator("#tool-command").inner_text()
-        expect(page.locator("#tool-stop")).to_contain_text("can't be stopped from the console")
-        expect(page.locator("#tool-confirm-row")).to_be_visible()
-        expect(page.locator("#tool-run")).to_be_disabled()
-        page.click("#tool-confirm")
-        expect(page.locator("#tool-run")).to_be_enabled()
         page.click("#tool-run")
         expect(page.locator("#tools-notice")).to_contain_text("watcher's state can't be confirmed")
         expect(page.locator("#tools-status")).to_have_text("The job was not started.")
+        expect(page.locator("#tool-mode")).to_have_text("NORMAL RUN: CHANGES FILES")
+        assert "--dry-run" not in page.locator("#tool-command").inner_text()
+        expect(page.locator("#tool-stop")).to_contain_text("can't be stopped from the console")
         assert len(sent) == 1 and sent[0]["confirm_normal_run"] is True
         assert sent[0]["params"]["dry_run"] is False
         page.click("#jobs-refresh")
         expect(page.locator("#jobs-status")).to_have_text("Showing 0 jobs, newest first.")
-
-        # A fresh preview starts unconfirmed: confirmation never carries over.
-        _preview(page)
-        expect(page.locator("#tool-mode")).to_have_text("NORMAL RUN: CHANGES FILES")
-        assert not page.locator("#tool-confirm").is_checked()
-        expect(page.locator("#tool-run")).to_be_disabled()
     finally:
         page.context.close()
 
@@ -329,36 +315,32 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
         sent = _record(page, "/api/tools/maintenance/runs", replies)
         page.fill("#tool-root", str(series))
 
-        def preview_and_run():
-            _preview(page)
+        def run():
             expect(page.locator("#tool-run")).to_be_enabled()
             page.click("#tool-run")
 
-        preview_and_run()
+        run()
         expect(page.locator("#tools-notice")).to_have_text("Something changed since the preview.")
-        expect(page.locator("#tools-status")).to_have_text("Preview again before running.")
-        expect(page.locator("#tool-preview-panel")).to_be_hidden()
+        expect(page.locator("#tools-status")).to_have_text("The job was not started.")
 
-        preview_and_run()
+        run()
         expect(page.locator("#tools-notice")).to_contain_text("couldn't confirm it started")
         expect(page.locator("#tools-notice")).to_contain_text("Don't run it again")
         expect(page.locator("#tools-status")).to_have_text("Job 01ADMITTED accepted; start not confirmed.")
 
-        preview_and_run()
+        run()
         expect(page.locator("#tools-notice")).to_contain_text("may or may not have started")
-        expect(page.locator("#tool-preview-panel")).to_be_hidden()
         assert len(sent) == 3                                     # the failed request was not resent
 
         for message in ("Internal error.", "Tools are unavailable right now."):
-            preview_and_run()
+            run()
             expect(page.locator("#tools-notice")).to_have_text(
                 f"The console reported an error ({message}), so the job may or may not have started. "
                 "Check Jobs before running again.")
             expect(page.locator("#tools-status")).to_have_text("Job state unknown.")
-            expect(page.locator("#tool-preview-panel")).to_be_hidden()
         assert len(sent) == 5
 
-        preview_and_run()
+        run()
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "true")
         expect(page.locator("#tool-run")).to_be_disabled()
         expect(page.locator("#tool-preview")).to_be_disabled()
@@ -382,7 +364,7 @@ def test_stale_unconfirmed_silent_and_slow_runs_are_never_retried(console, brows
 
 def test_an_edit_during_a_pending_preview_discards_its_answer(console, browser):
     """#226 review P3 (connector P2): settings stay editable while a preview is
-    pending, and the late answer for the old values must not offer Run."""
+    pending, and the late answer for the old values must not be shown."""
     session, series = console
     page = _page(browser, session)
     held = []
@@ -397,10 +379,9 @@ def test_an_edit_during_a_pending_preview_discards_its_answer(console, browser):
         _await_held(page, held).continue_()                     # the real answer, for the old values
         page.unroute("**/api/tools/maintenance/preview")
         expect(page.locator("#tools")).to_have_attribute("aria-busy", "false", timeout=SERVER_WORK_MS)
-        expect(page.locator("#tools-status")).to_have_text(
-            "Settings changed while previewing. Preview again before running.")
+        expect(page.locator("#tools-status")).to_have_text("Settings changed while previewing.")
         expect(page.locator("#tool-preview-panel")).to_be_hidden()
-        expect(page.locator("#tool-run")).to_be_disabled()
+        expect(page.locator("#tool-run")).to_be_enabled()
         _preview(page)                                          # a fresh preview of what's on screen works
         expect(page.locator("#tool-command")).to_contain_text("--workers 2")
     finally:

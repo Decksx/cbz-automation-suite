@@ -1,18 +1,15 @@
-// Tool runner (M5, design §11, M4c contract §2-§3). The operator previews the
-// exact command, then runs exactly that preview:
-//   - any change to a setting throws the preview away, so Run is only ever
-//     offered for the values on screen;
-//   - a run sends the previewed params and seal digest, and the server refuses
-//     PREVIEW_STALE if anything that decides the launch moved since;
-//   - a normal (writing) run needs its own confirmation checkbox;
-//   - a run request is sent at most once per preview. Whatever happens, admitted,
-//     admitted with an unconfirmed start, refused, a server error or no answer
-//     at all, the preview is spent and the page never retries on its own,
-//     because a second admission could start the same job twice. Only a 4xx
-//     refusal is reported as "not started"; anything else may have admitted;
-//   - a tool the server lists as previewable but not launchable (the watcher,
-//     until its Start lands) gets Preview only: Run stays disabled and no run
-//     request is ever sent for it.
+// Tool runner (M5, design §11, M4c contract §2-§3). Run builds the command
+// for the settings on screen and starts it in one click. The console has one
+// operator, who knows what each tool does (CLAUDE.md, "The web console has one
+// user"), so there's no required preview and no confirmation checkbox:
+//   - Run asks the server to build the command (/preview), shows it, then sends
+//     those params and the seal digest to /runs. The server still refuses a run
+//     whose command changed in between (PREVIEW_STALE).
+//   - Preview is optional. It only shows the command.
+//   - Each click sends at most one run request, and the page never resends one
+//     on its own: after no answer or a 5xx the job may already exist.
+//   - A tool the server lists as previewable but not launchable gets Preview
+//     only: Run stays disabled and no run request is ever sent for it.
 import { api } from "./api.js";
 import { h } from "./h.js";
 import { buildForm } from "./form.js";
@@ -28,14 +25,13 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
   let toolId = null;
   let canRun = false;            // the server's `launchable` for the loaded tool
   let launchable = new Map();    // tool id -> launchable, from the tool list
-  let preview = null;            // {params, snapshot, response} for the values on screen
+  let shown = false;             // the command panel is up
 
   function controls() {
     $("tools").setAttribute("aria-busy", String(busy));
     $("tool-preview").disabled = busy || form === null;
     $("tool-pick").disabled = busy;
-    const confirmed = preview !== null && (preview.response.dry_run || $("tool-confirm").checked);
-    $("tool-run").disabled = busy || !canRun || !confirmed;
+    $("tool-run").disabled = busy || form === null || !canRun;
   }
 
   function notice(text) {
@@ -48,10 +44,9 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
   }
 
   function discardPreview(reason) {
-    const had = preview !== null;
-    preview = null;
+    const had = shown;
+    shown = false;
     $("tool-preview-panel").hidden = true;
-    $("tool-confirm").checked = false;
     if (had && reason) status(reason);
     controls();
   }
@@ -75,7 +70,18 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     }
   }
 
-  function showPreview(response) {
+  function buildFailed(err) {
+    if (err.code === "INVALID_PARAMETERS") {
+      const unplaced = form.showErrors(err.details.errors || []);
+      if (unplaced.length) notice(unplaced.join(" "));
+      status("Check the highlighted settings.");
+    } else {
+      notice(failure(err, "building the command"));
+      status("No command was built.");
+    }
+  }
+
+  function showPreview(response, { focus = true } = {}) {
     const writes = !response.dry_run;
     const mode = $("tool-mode");
     mode.textContent = writes ? "NORMAL RUN: CHANGES FILES" : "DRY RUN: CHANGES NOTHING";
@@ -87,13 +93,15 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     const folder = typeof response.watch_folder === "string" ? response.watch_folder : "";
     $("tool-watch-folder").textContent = folder;
     $("tool-watch-folder-row").hidden = folder === "";
-    $("tool-stop").textContent = writes
-      ? `Once it starts, this run can't be stopped from the console. ${response.stop?.reason ?? ""}`.trim()
-      : "A dry run reports what it would change and changes nothing.";
-    // Nothing to confirm when Run can't be offered at all.
-    $("tool-confirm-row").hidden = !writes || !canRun;   // unchecked by discardPreview: confirmation never carries over
+    // The watcher can be stopped from its card (#314/#315), so its preview shows
+    // only the schema's own stop text; other writing tools still can't be.
+    const reason = response.stop?.reason ?? "";
+    $("tool-stop").textContent = !writes ? "A dry run reports what it would change and changes nothing."
+      : toolId === "watcher" ? reason
+      : `Once it starts, this run can't be stopped from the console. ${reason}`.trim();
     $("tool-preview-panel").hidden = false;
-    $("tool-preview-heading").focus();
+    shown = true;
+    if (focus) $("tool-preview-heading").focus();
   }
 
   function doPreview() {
@@ -107,24 +115,14 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
         // Settings stay editable while the server works. An answer for values
         // that are no longer on screen must not come back as a ready preview.
         if (JSON.stringify(form.values()) !== JSON.stringify(params)) {
-          status("Settings changed while previewing. Preview again before running.");
+          status("Settings changed while previewing.");
           return;
         }
-        preview = { params, snapshot: JSON.stringify(params), response };
         showPreview(response);
-        status(!canRun ? "Preview ready. Starting this tool from the console isn't available yet." :
-          response.dry_run ? "Preview ready. Check the command, then run it." :
-          "Preview ready. This run changes files: confirm it before running.");
+        status(canRun ? "Preview ready." : "Preview ready. Starting this tool from the console isn't available yet.");
         announce("Preview ready");
       } catch (err) {
-        if (err.code === "INVALID_PARAMETERS") {
-          const unplaced = form.showErrors(err.details.errors || []);
-          if (unplaced.length) notice(unplaced.join(" "));
-          status("Check the highlighted settings.");
-        } else {
-          notice(failure(err, "building the preview"));
-          status("No preview.");
-        }
+        buildFailed(err);
       }
     });
   }
@@ -133,20 +131,23 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     return guarded(async () => {
       // A disabled button can still receive a dispatched click. A preview-only
       // tool has no run route to send it to.
-      if (!canRun) return;
-      // Edits that fire events already hid the panel. A value set without an
-      // event (script, some autofill) did not, and must not run unpreviewed.
-      if (preview === null || JSON.stringify(form.values()) !== preview.snapshot) {
-        discardPreview("Settings changed. Preview again before running.");
-        return;
-      }
-      const spent = preview;
-      const confirm = !spent.response.dry_run && $("tool-confirm").checked;
+      if (!canRun || form === null) return;
+      const params = form.values();
+      form.clearErrors();
       discardPreview();
       status("Starting the job…");
+      let built;
       try {
+        built = await api("POST", `/api/tools/${encodeURIComponent(toolId)}/preview`, { params });
+      } catch (err) {
+        buildFailed(err);
+        return;
+      }
+      showPreview(built, { focus: false });   // the command being started
+      try {
+        // The click on Run is the confirmation a normal run asks for.
         const reply = await api("POST", `/api/tools/${encodeURIComponent(toolId)}/runs`,
-          { params: spent.params, seal_digest: spent.response.seal_digest, confirm_normal_run: confirm });
+          { params, seal_digest: built.seal_digest, confirm_normal_run: !built.dry_run });
         if (reply.spawn === "unconfirmed") {
           notice(`Job ${reply.job_id} was accepted, but the console couldn't confirm it started. ` +
             "Watch it in Jobs. Don't run it again: the console will settle its state.");
@@ -170,7 +171,7 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
           status(err.status === undefined ? "No answer from the console." : "Job state unknown.");
         } else {
           notice(failure(err, "starting the job"));
-          status(err.code === "PREVIEW_STALE" ? "Preview again before running." : "The job was not started.");
+          status("The job was not started.");
         }
       }
     });
@@ -189,18 +190,17 @@ export async function startTools({ onJobCreated, announce = () => {} } = {}) {
     $("tool-description").textContent = detail.schema.description || "";
     $("tool-fields").replaceChildren(form.element);
     $("tool-form").hidden = false;
-    status("Choose the settings, then preview the command.");
+    status("Choose the settings, then run.");
   }
 
   $("tool-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (form !== null) doPreview();
   });
-  // Any edit, including a click on a checkbox, spends the preview.
+  // Any edit hides the command shown for the old settings.
   for (const type of ["input", "change"]) {
-    $("tool-fields").addEventListener(type, () => discardPreview("Settings changed. Preview again before running."));
+    $("tool-fields").addEventListener(type, () => discardPreview("Settings changed."));
   }
-  $("tool-confirm").addEventListener("change", controls);
   $("tool-run").addEventListener("click", doRun);
   $("tool-pick").addEventListener("change", () => guarded(async () => {
     try {
