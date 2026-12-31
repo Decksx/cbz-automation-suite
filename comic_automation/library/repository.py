@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -310,6 +311,11 @@ class LibraryRepository:
             """,
             (path_text,),
         ).fetchone()
+        renamed_from = None
+        if row is None:
+            row = self._case_only_rename_source(path_text)
+            if row is not None:
+                renamed_from = row["path"]
 
         now = _utc_timestamp()
 
@@ -378,10 +384,13 @@ class LibraryRepository:
             or previous_modified != archive.modified_time_ns
         )
 
+        # path is set too, so a case-only rename records the spelling now
+        # on disk. UNIQUE(path) holds: the exact lookup found no row for it.
         self.connection.execute(
             """
             UPDATE file_locations
             SET
+                path = ?,
                 is_current = 1,
                 file_size = ?,
                 modified_time_ns = ?,
@@ -389,12 +398,20 @@ class LibraryRepository:
             WHERE id = ?
             """,
             (
+                path_text,
                 archive.file_size,
                 archive.modified_time_ns,
                 now,
                 int(row["location_id"]),
             ),
         )
+        if renamed_from is not None:
+            self._record_event(
+                archive_id,
+                "renamed",
+                source_path=renamed_from,
+                destination_path=path_text,
+            )
 
         if not changed:
             return "unchanged", False
@@ -436,6 +453,44 @@ class LibraryRepository:
             path_text,
         )
         return "changed", queued
+
+    def _case_only_rename_source(self, path_text: str) -> sqlite3.Row | None:
+        """The location a case-only rename left behind, if exactly one did.
+
+        On a case-insensitive volume "Issue ch. 2.cbz" and "Issue Ch. 2.cbz"
+        are one file, and mark_missing already compares paths with case
+        folded. An exact-text lookup alone missed the rename, gave the file a
+        second archive identity and left the old row current beside it.
+
+        COLLATE NOCASE folds A-Z only, which covered all 231 such pairs in
+        the 2026-12-30 catch-up rehearsal. Two or more rows can't say which
+        identity is right, so they return None and the caller makes a new
+        archive, as before. On a case-sensitive volume the old spelling can
+        be a different file; then it isn't a rename either.
+        """
+        rows = self.connection.execute(
+            """
+            SELECT
+                fl.id AS location_id,
+                fl.archive_id,
+                fl.is_current,
+                fl.file_size,
+                fl.modified_time_ns,
+                fl.path
+            FROM file_locations AS fl
+            WHERE fl.path = ? COLLATE NOCASE
+            LIMIT 2
+            """,
+            (path_text,),
+        ).fetchall()
+        if len(rows) != 1:
+            return None
+        old_path = rows[0]["path"]
+        try:
+            same_file = os.path.samefile(old_path, path_text)
+        except OSError:
+            same_file = not os.path.exists(old_path)
+        return rows[0] if same_file else None
 
     def mark_missing(
         self,
