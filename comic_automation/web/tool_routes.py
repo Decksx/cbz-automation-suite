@@ -22,7 +22,7 @@ log = logging.getLogger("comic_automation.web")
 _MESSAGES = {
     "INCOMPATIBLE": "Another job is running, or the watcher's state can't be confirmed yet.",
     "JOB_UNCERTAIN": "A job's state is uncertain. Recheck it before starting another.",
-    "PREVIEW_STALE": "Something changed since the preview. Preview again before running.",
+    "PREVIEW_STALE": "Something changed while the command was being built. Run it again.",
     "CONFIRMATION_REQUIRED": "A normal (writing) run must be confirmed.",
     "WATCHER_RUNNING": "The watcher could be running. Check its status before trying again.",
     "LAUNCH_ENVIRONMENT": ("This console was started from a restricted shell, so it can't launch jobs. "
