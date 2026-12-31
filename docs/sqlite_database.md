@@ -3,7 +3,7 @@
 ## Status
 
 The migration-driven SQLite operational core is implemented through
-migration 009 and is in production use for:
+migration 014 and is in production use for:
 
 - library discovery and checkpoints;
 - archive identity and location history;
@@ -13,7 +13,10 @@ migration 009 and is in production use for:
 - exact page inventory and SHA-256;
 - Version 1 dHash/pHash and decoded dimensions;
 - review-only near-duplicate candidates;
-- guarded quarantine history.
+- guarded quarantine history;
+- at most one active job per stage and archive, and job cancellation;
+- archive retirement and supersession, with disposition history;
+- immutable archive revisions and their observations.
 
 The current production metrics and next architecture work are tracked
 in `docs/implementation_roadmap.md`.
@@ -45,6 +48,11 @@ migrations are authoritative for the production schema.
 007 archive_page_hashes
 008 near_duplicate_candidates
 009 archive_quarantine
+010 unique_active_jobs
+011 job_cancellation
+012 archive_retirement
+013 archive_supersession
+014 archive_revisions
 ```
 
 See `docs/database_architecture.md` for the table-level summary.
@@ -97,6 +105,12 @@ backup. Guarded production work should:
 Do not treat a copied `.db` file as verified until SQLite opens and
 checks it successfully.
 
+`comic_automation/database/backup_cli.py` does all of the above:
+
+```text
+python -m comic_automation.database.backup_cli --database <db> --backup <new file> [--json-output <report>]
+```
+
 ## Current production database
 
 The active backfill documented on 2026-07-29 uses:
@@ -109,12 +123,20 @@ Although the directory retains the historical `TestDatabase` name, the
 file is the operational working database for the guarded production
 runs documented in `docs/development_log_2026-07-29.md`.
 
+From late August to 2026-12-30 nothing but the Camelia handoff wrote to
+it, so the catalog fell behind the library: about 46% of current
+locations had moved or gone, and about 52,000 files on disk weren't
+tracked at their path. `docs/database_catchup_plan.md` is the reviewed
+plan for catching it up and keeping it in sync.
+
 ## Next database work
 
 After the Version 1 perceptual-hash backfill and final coverage audit:
 
-1. establish the minimum shared local DAL;
-2. introduce immutable archive revisions and observations;
+1. establish the minimum shared local DAL (in place:
+   `comic_automation/database/dal.py`);
+2. introduce immutable archive revisions and observations (in place:
+   migration 014);
 3. migrate derived evidence to revision-aware provenance;
 4. add guarded revision retention/pruning;
 5. harden jobs with leases, deterministic idempotency keys, and
