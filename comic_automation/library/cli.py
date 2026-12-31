@@ -165,6 +165,7 @@ def run_dry_scan(
 ) -> dict:
     started = time.monotonic()
     seen_path_keys: set[str] = set()
+    seen_paths: list[str] = []
     scanned = 0
     errors = 0
     excluded_directory_count = 0
@@ -193,6 +194,7 @@ def run_dry_scan(
             break
 
         scanned += 1
+        seen_paths.append(str(archive.path))
         seen_path_keys.add(_path_key(archive.path))
 
         if scanned % progress_every == 0:
@@ -212,11 +214,21 @@ def run_dry_scan(
         # between the "known" query and plan_missing could pair counts from
         # two states and still issue a digest (connector P1 on 90764c2).
         def read(connection):
-            known = {
-                _path_key(row[0])
-                for row in connection.execute("SELECT path FROM file_locations")
-            }
-            return len(seen_path_keys - known), LibraryRepository(connection).plan_missing(
+            repository = LibraryRepository(connection)
+            exact, keys = set(), set()
+            for (path,) in connection.execute("SELECT path FROM file_locations"):
+                exact.add(path)
+                keys.add(_path_key(path))
+            # New the way record_archive decides it: an untracked exact path
+            # is new unless it's a case-only rename of one tracked spelling.
+            # Only paths whose folded key is tracked need that lookup, which
+            # keeps the per-path query off the common case.
+            new = sum(
+                1 for path in seen_paths
+                if path not in exact
+                and (_path_key(path) not in keys or not repository.reuses_location(path))
+            )
+            return new, repository.plan_missing(
                 root,
                 seen_path_keys,
                 excluded_directories=excluded_directories,
