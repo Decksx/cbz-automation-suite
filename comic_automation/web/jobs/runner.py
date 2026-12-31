@@ -21,7 +21,7 @@ from . import receipts, win32
 from .launch_spec import reconstruct
 from .log_service import JobLogs
 from .logs import LogPump
-from .store import JobRefused, JobStore
+from .store import JobRefused, JobStore, LockBusy
 
 
 @dataclass(frozen=True)
@@ -38,10 +38,14 @@ class Limits:
     cleanup: float = 5
     persistence: float = 5
     refresh: float = 1
+    # How long refresh reads may keep missing the admission lock before the
+    # runner stops vouching for the job.
+    refresh_lock: float = 60
 
     def __post_init__(self):
         for name, maximum in (("poll", .25), ("descendants", 10), ("termination", 30),
-                              ("drain", 5), ("cleanup", 5), ("persistence", 5), ("refresh", 2)):
+                              ("drain", 5), ("cleanup", 5), ("persistence", 5), ("refresh", 2),
+                              ("refresh_lock", 60)):
             value = getattr(self, name)
             if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= maximum:
                 raise ValueError("Invalid runner budget: " + name)
@@ -68,6 +72,11 @@ class _WatcherRefresh:
     """Owned worker result; delivery is established only after its commit returns."""
     row: dict
     delivered: bool
+
+
+# A refresh whose reads couldn't get the admission lock in time. They write
+# nothing, so this is latency, not a failed save.
+_REFRESH_DEFERRED = object()
 
 
 @dataclass(frozen=True)
@@ -102,6 +111,7 @@ class Runner:
         self.stop_attempted = False
         self.next_refresh = 0
         self.hold_after = 0
+        self.refresh_deferred_since = None
 
     @classmethod
     def start(cls, store, job_id, nonce, *, registry=None, watcher_start_observer=None,
@@ -235,7 +245,10 @@ class Runner:
         Pre-birth intent and mark_running races retain their existing uncertainty
         behavior until their separate receipt branches can prove those outcomes.
         """
-        current = self.store.get(self.claim.job_id)
+        try:
+            current = self.store.get(self.claim.job_id)
+        except LockBusy:
+            return _REFRESH_DEFERRED
         if self.spec is None or self.spec.watcher_stop is None:
             return current
         if current != self.row:
@@ -243,8 +256,11 @@ class Runner:
             self.stop_attempted = True
             return _WatcherRefresh(deliver_stop_intent(self.store,self.claim,self.row,self.stop_launch),True)
         from ...database import dal
-        with self.store._home(job_id=self.claim.job_id), dal.connection_scope(self.store.database,readonly=True) as db:
-            final = dict(self.store._claimed_row(db,self.claim,self.version,'running'))
+        try:
+            with self.store._home(job_id=self.claim.job_id), dal.connection_scope(self.store.database,readonly=True) as db:
+                final = dict(self.store._claimed_row(db,self.claim,self.version,'running'))
+        except LockBusy:
+            return _REFRESH_DEFERRED
         if final != current:
             raise JobRefused('STOP_REFRESH_FENCED')
         return _WatcherRefresh(final,self.stop_delivered)
@@ -293,6 +309,18 @@ class Runner:
             self.next_refresh = now + self.limits.poll
             self.hold_after = now + self.limits.poll
             return
+        if op.kind == "refresh" and op.value is _REFRESH_DEFERRED:
+            # Stop delivery writes, so its LockBusy stays a failure above. A
+            # refresh read that misses the lock retries next tick: on
+            # 2026-12-30 one 5-second miss left a healthy watcher uncertain,
+            # and the console could neither stop nor re-check it.
+            if self.refresh_deferred_since is None:
+                self.refresh_deferred_since = op.started
+            if now - self.refresh_deferred_since >= self.limits.refresh_lock:
+                self._uncertain("REFRESH_LOCK_UNAVAILABLE")
+                self.hold_after = now + self.limits.poll
+            self.next_refresh = now + self.limits.refresh
+            return
         if op.kind == "publish":
             if isinstance(op.value,_WatcherPublished):
                 self.row=op.value.row
@@ -318,6 +346,7 @@ class Runner:
                 self.terminal = True
                 self.phase = self.row['state']
             elif op.kind == "refresh":
+                self.refresh_deferred_since = None
                 if (self.row["state"] != "running" or
                         self.row["stop_requested_ms"] is not None and not self.stop_delivered):
                     # A request is not an accepted interruption gate. Wait policy

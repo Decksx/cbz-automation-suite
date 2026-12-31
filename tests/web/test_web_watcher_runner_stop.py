@@ -11,7 +11,7 @@ import pytest
 from comic_automation.database import dal
 from comic_automation.web.jobs import runner as r, stop_delivery
 from comic_automation.web.jobs.launch_spec import WatcherStopBinding
-from comic_automation.web.jobs.store import JobRefused
+from comic_automation.web.jobs.store import JobRefused, LockBusy
 from test_web_watcher_stop_delivery import delivery, intent, runner_fixture  # noqa: F401
 
 pytestmark=pytest.mark.skipif(os.name!='nt',reason='Windows retained private runner')
@@ -134,6 +134,93 @@ def test_partial_publication_failure_becomes_sticky_uncertainty(owner,monkeypatc
     assert value.uncertain_saved and value.row['state']=='uncertain' and not value.claim._closed
     assert not killed
 
+
+
+def busy_lock(store, monkeypatch, *, allow=0):
+    """Make the admission lock unavailable after *allow* more acquisitions."""
+    lock, calls = store._lock, [0]
+    def held(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] > allow:
+            raise LockBusy('JOB_LOCK_HELD')
+        return lock(*args, **kwargs)
+    monkeypatch.setattr(store, '_lock', held)
+    return calls
+
+
+def deliver(value):
+    """Deliver the pending intent, so later refreshes only read."""
+    value.tick(); collect(value)
+    assert value.stop_delivered and value.reason is None
+
+
+def refresh_at(value, clock, at):
+    clock[0] = at; value._dispatch('refresh', value._refresh); collect(value)
+
+
+def test_a_refresh_that_misses_the_lock_retries_instead_of_going_uncertain(owner, monkeypatch):
+    """2026-12-30: one refresh missed the 5-second lock and stranded a live
+    watcher as uncertain. A refresh only reads, so a miss is latency."""
+    value, clock, _, killed = owner
+    deliver(value)
+    events = value.store.events(value.claim.job_id)
+    with monkeypatch.context() as patch:
+        calls = busy_lock(value.store, patch)
+        refresh_at(value, clock, 1.)
+        refresh_at(value, clock, 2.)
+        assert calls[0] == 2
+        assert value.reason is None and value.phase == 'running'
+        assert value.refresh_deferred_since == 1.
+    refresh_at(value, clock, 3.)
+    assert value.reason is None and value.phase == 'running'
+    assert value.refresh_deferred_since is None
+    assert value.row == value.store.get(value.claim.job_id)
+    assert value.store.events(value.claim.job_id) == events and not killed
+
+
+def test_a_miss_on_the_second_read_of_an_unchanged_row_also_retries(owner, monkeypatch):
+    """The refresh reads twice when the row hasn't moved: store.get, then the
+    claimed-row read. This pins the second handler; the first test only
+    reaches the first."""
+    value, clock, _, killed = owner
+    deliver(value)
+    events = value.store.events(value.claim.job_id)
+    with monkeypatch.context() as patch:
+        calls = busy_lock(value.store, patch, allow=1)  # store.get passes, the claimed-row read misses
+        refresh_at(value, clock, 1.)
+        assert calls[0] == 2
+        assert value.reason is None and value.phase == 'running'
+        assert value.refresh_deferred_since == 1.
+    assert value.store.events(value.claim.job_id) == events
+    refresh_at(value, clock, 2.)
+    assert value.reason is None and value.phase == 'running'
+    assert value.refresh_deferred_since is None
+    assert value.store.events(value.claim.job_id) == events and not killed
+
+
+def test_a_lock_missing_for_the_whole_budget_still_becomes_uncertainty(owner, monkeypatch):
+    value, clock, _, killed = owner
+    deliver(value)
+    with monkeypatch.context() as patch:
+        busy_lock(value.store, patch)
+        refresh_at(value, clock, 1.)
+        refresh_at(value, clock, 1. + value.limits.refresh_lock - .5)
+        assert value.reason is None
+        refresh_at(value, clock, 1. + value.limits.refresh_lock)
+    assert value.reason == 'REFRESH_LOCK_UNAVAILABLE' and value.phase == 'uncertain'
+    clock[0] += 1.; value.tick(); collect(value)
+    assert value.uncertain_saved and value.row['state'] == 'uncertain' and not killed
+
+
+def test_a_busy_lock_during_stop_delivery_stays_a_failure(owner, monkeypatch):
+    """Delivery writes the stop file and an event, so a lock miss part-way
+    through can't be retried as if nothing happened."""
+    value, clock, _, killed = owner
+    with monkeypatch.context() as patch:
+        busy_lock(value.store, patch, allow=1)  # the refresh read, then delivery
+        value.tick(); collect(value)
+    assert value.reason == 'PERSISTENCE_FAILED:refresh:LockBusy'
+    assert value.stop_attempted is True and not value.stop_delivered and not killed
 
 def test_arbitrary_row_movement_is_not_adopted(owner):
     value,_,_,_=owner
