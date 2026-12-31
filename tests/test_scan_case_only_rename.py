@@ -17,7 +17,7 @@ import pytest
 from comic_automation.database.connection import database_connection
 from comic_automation.database.migrations import apply_migrations
 from comic_automation.library import scan_library
-from comic_automation.library.changed_scopes import EVENT_TYPES
+from comic_automation.library.changed_scopes import changed_scopes
 
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="needs a case-insensitive volume")
@@ -133,7 +133,21 @@ def test_two_existing_spellings_are_never_guessed_between(tmp_path, db):
     assert real.exists()
 
 
-def test_the_changed_scope_planner_sees_renames():
-    # Before the fix a case-only rename surfaced as "discovered"; the
-    # changed-scope planner must still see that folder as changed.
-    assert "renamed" in EVENT_TYPES
+def test_the_changed_scope_planner_plans_a_renamed_folder_under_its_new_spelling(tmp_path):
+    # Before the identity fix a case-only rename surfaced as "discovered" at
+    # the new path. Now it's one "renamed" event whose source_path is the old
+    # spelling, so the planner must read destination_path too, or the
+    # renamed series drops out of the scoped plan (connector P2 on 719b7aa).
+    library, catalog = tmp_path / "library", tmp_path / "catalog.db"
+    _archive(library / "SERIES" / "Issue 1.cbz")
+    with database_connection(catalog) as connection:
+        apply_migrations(connection, MIGRATIONS)
+        scan_library(connection, library)
+        os.rename(library / "SERIES", library / "Series")
+        batch = scan_library(connection, library).batch_id
+        assert _last_event(connection)["event_type"] == "renamed"
+
+    chosen = changed_scopes(catalog, library, batch_id=batch, since=False)
+
+    assert chosen.planned == ["Series"]
+    assert chosen.events == 1
