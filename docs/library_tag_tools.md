@@ -1,7 +1,8 @@
-# Library tag search, bulk move and quarantine
+# Library tag search, bulk move, quarantine and tag edits
 
 Find every book with a given ComicInfo tag, then move or quarantine all of
-them in one reviewed, journalled, undoable run.
+them, or add, remove or rename a tag in all of them, in one reviewed,
+journalled, undoable run.
 
 ## 1. Build or refresh the tag index
 
@@ -102,9 +103,83 @@ python -m comic_automation.library.tag_bulk undo --plan PLAN.json
 - It never overwrites. If a book's original path has been taken since, that
   book is recorded as `restore_skipped`.
 
+## 6. Edit a tag in every match
+
+Choose **Add a tag**, **Remove a tag** or **Rename a tag** in the card's plan
+box. It writes this command for the current search:
+
+```
+python -m comic_automation.library.tag_edit plan --index DB [--tag T ...] [--match contains] [--search-field tags|genre] [--root R]
+    (--add TAG | --remove TAG | --rename OLD NEW) [--field tags|genre] --out PLAN.json
+```
+
+- It reads only. It never overwrites an existing plan file.
+- `--field` is the ComicInfo field to edit (Tags unless you pick Genre).
+  `--search-field` limits the search, like `--field` does for `tag_bulk`.
+- Without `--tag`, a remove or rename plans every book that has that tag.
+  An add needs a search.
+- Matching ignores case and spacing, as in search. A rename onto a tag the
+  book already has leaves one copy, and a rename can fix a tag's spelling.
+- An edited book's field is written back as one comma-separated list, with
+  repeated tags dropped. The plan shows each book's old and new value.
+- **Skipped books** are listed in the plan with a reason:
+  - already as asked (the tag is already there, or already gone);
+  - gone from disk, or changed since it was indexed (size or modification
+    time);
+  - its ComicInfo.xml can't be edited safely: more than one ComicInfo.xml,
+    more than one top-level `<Tags>`, a `<Tags>` holding child elements,
+    not UTF-8, or a DTD.
+- **Backup note.** The nightly backup stops when more than 10% of a library
+  would go to its holding folder, and every edited book counts. When a plan
+  edits more than 10% of a library, it says so. After checking the edit, run
+  the backup once with `-Force`.
+
+Then apply it, with the watcher and Camelia stopped:
+
+```
+python -m comic_automation.library.tag_edit apply --plan PLAN.json --expect-digest <digest> --expect-count <n>
+```
+
+- **It refuses to run** unless the digest and count match the plan file and
+  the plan wasn't edited after it was made.
+- **Every book is re-checked** just before it changes: size, modification
+  time and the ComicInfo.xml bytes must all match the plan. A changed book is
+  skipped.
+- **Only ComicInfo.xml changes.** Only the one field's element is rewritten.
+  The rest of the XML, including spacing and a byte-order mark, stays as it
+  was. Pages are copied into a new archive beside the book
+  (`<name>.tagedit-partial`), never re-encoded.
+- **Checked before the swap.** The new archive must list the same entries,
+  sizes and CRC-32s as the book, and carry the planned ComicInfo. Only then
+  is it flushed and renamed over the book in one step. Any failure leaves
+  the book as it was.
+- **Journal.** Each book's original ComicInfo.xml is written to
+  `PLAN.json.journal.jsonl`, fsynced, before the book is replaced. Rerunning
+  the same command after a crash resumes it. A book that was replaced but
+  not yet recorded is recognised by its new ComicInfo, and isn't rewritten
+  twice.
+- **Tag index.** The edited books, and only those, are re-read into the
+  index at the end.
+- **Speed.** Each edited book is rewritten in full, at about the drive's
+  copy speed. Expect roughly 8 to 10 minutes per 1,000 Comix books (46 MB
+  each on average).
+- No second copy of each original is kept. The nightly backup already keeps
+  the previous version of every changed book in its 30-day holding folder,
+  and the journal keeps every original ComicInfo.xml.
+
+To undo:
+
+```
+python -m comic_automation.library.tag_edit undo --plan PLAN.json
+```
+
+- It writes each book's original ComicInfo.xml back, newest first, with the
+  same checks as apply.
+- A book changed again since the edit is recorded as `restore_skipped`, not
+  overwritten.
+
 ## Not covered yet
 
-- Editing the tags themselves inside the CBZ.
 - Applying a plan from the browser. The console stays read-only for library
   writes until the watcher state can be confirmed (M6).
 - The library writer gate. No writer takes it yet, so stopping the watcher
