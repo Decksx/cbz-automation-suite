@@ -7,8 +7,8 @@ library without anyone remembering to run it:
 1. preflight: every root exists, nothing that writes library files or the
    database (Camelia) is running;
 2. a verified ``backup_cli`` copy, with old nightly copies pruned;
-3. ``relocation_repair``: a read-only plan, then ``--confirm`` with that
-   plan's own count and digest;
+3. the ``relocation_repair`` re-links, planned once and that same plan
+   applied (see `_repair`);
 4. a ``--dry-run`` scan of **every** root, each checked against the
    per-root missing cap, before any real scan runs;
 5. the real scan of each root with its own ``--expected-missing-digest``;
@@ -20,7 +20,8 @@ alone, and the run stops at the first step that doesn't come out clean.
 The night's report is written as JSON whether or not it succeeds, and a
 skipped or failed night is announced through an optional notifier.
 
-What a bad night leaves behind (the policy David approves on board 314):
+What a bad night leaves behind (the policy proposed for the operator's
+approval on board 314; nothing here is approved until he says so):
 
 - ``skipped``: a root is missing, Camelia is running, the backup isn't
   verified, or the repair plan has an ambiguous item. Nothing in the
@@ -30,12 +31,18 @@ What a bad night leaves behind (the policy David approves on board 314):
   because each is proven by SHA-256 and the dry runs can only count
   missing books correctly after them. Nothing is registered or marked
   missing.
-- ``failed``: a command exited non-zero or its report disagreed with the
-  plan after writes had started. The night's backup is the way back.
+- ``failed``: a command exited non-zero, its report disagreed with the
+  plan after writes had started, or a stage batch failed books still on
+  disk badly enough to stop (see `_stages`). The night's backup is the
+  way back.
+- ``attention``: every step ran, but some books still on disk failed a
+  stage. Announced like a bad night so the failures get looked at.
 
-The commands run as subprocesses of this repository's own CLIs rather
-than in-process, so the nightly path is the reviewed manual path, not a
-second implementation of it.
+The backup, scans and stages run as subprocesses of this repository's own
+CLIs, so the nightly path is the reviewed manual path, not a second
+implementation of it. The re-links call the same planning and apply
+functions those CLIs use, in-process, so one plan can be handed straight
+to apply.
 """
 from __future__ import annotations
 
@@ -49,7 +56,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
+from ..database.connection import database_connection
 from ..database.read_guards import read_consistent_snapshot
+from .relocation_repair import apply_repairs, find_broken_locations, index_roots, path_owners, plan_repairs
 
 DEFAULT_ROOTS = (
     r"X:\Comix",
@@ -73,7 +82,7 @@ class NightStopped(Exception):
 
 @dataclass
 class Config:
-    """Everything one night needs. Defaults are the approved production scope."""
+    """Everything one night needs. Defaults are the scope proposed on board 314."""
 
     database: Path
     backup_dir: Path
@@ -179,40 +188,42 @@ def _backup(config: Config, report: dict, stamp: str, work: Path) -> None:
             Path(str(old) + suffix).unlink(missing_ok=True)
 
 
-def _repair_args(config: Config) -> list[str]:
-    args = ["-m", "comic_automation.library.relocation_repair", "--database", str(config.database)]
-    for root in config.roots:
-        args += ["--root", root]
-    for name in config.exclusions:
-        args += ["--exclude", name]
-    return args
-
-
 def _repair(config: Config, report: dict, work: Path) -> None:
-    plan_json = work / "repair-plan.json"
-    code = _run(config, [*_repair_args(config), "--json-output", str(plan_json)], work / "repair-plan.log")
-    if code != 0 or not plan_json.is_file():
-        _step(report, "repair-plan", exit=code)
-        raise NightStopped("skipped", "repair plan failed")
-    plan = _load(plan_json)
-    count, ambiguous, digest = len(plan["repairs"]), len(plan["ambiguous"]), plan["plan_digest"]
-    _step(report, "repair-plan", exit=code, repairs=count, ambiguous=ambiguous,
-          unresolved=len(plan["unresolved"]), digest=digest)
-    if ambiguous:
-        raise NightStopped("skipped", f"{ambiguous} ambiguous repair(s)")
-    if not count:
-        return
-    apply_json = work / "repair-apply.json"
-    code = _run(config, [*_repair_args(config), "--confirm", "--expected-count", str(count),
-                         "--plan-digest", digest, "--json-output", str(apply_json)], work / "repair-apply.log")
-    applied = skipped = None
-    if apply_json.is_file():
-        result = _load(apply_json).get("applied") or {}
-        applied, skipped = len(result.get("applied", [])), len(result.get("skipped", []))
-    _step(report, "repair-apply", exit=code, applied=applied, skipped=skipped)
-    # Exit 0 isn't proof on its own: a skipped item can sit beside committed repairs.
-    if code != 0 or applied != count or skipped != 0:
-        raise NightStopped("failed", f"repair apply not clean (exit {code}, applied {applied}, skipped {skipped})")
+    """Plan the re-links once and apply that same plan.
+
+    Unlike the manual workflow (a read-only plan, then ``--confirm`` that
+    re-plans and compares count and digest), the night builds one plan in
+    memory, saves its report, count and digest, and hands exactly that plan
+    to `apply_repairs`. Re-planning would hash every candidate a second
+    time for no added proof: `apply_repairs` already re-checks each item's
+    SHA-256 and ownership under ``BEGIN IMMEDIATE`` and skips any that no
+    longer prove out (step 6 of the catch-up plan).
+    """
+    with database_connection(config.database) as connection:
+        connection.row_factory = sqlite3.Row
+        broken = find_broken_locations(connection)
+        owners = path_owners(connection)
+        missing = [b for b in broken if b.state == "missing"]
+        by_size = index_roots([Path(r) for r in config.roots], list(config.exclusions)) if missing else {}
+        plan = plan_repairs(broken, by_size, owners=owners)
+        count, ambiguous, digest = len(plan.repairs), len(plan.ambiguous), plan.digest()
+        (work / "repair-plan.json").write_text(json.dumps({
+            "broken": len(broken), "repairs": [r.__dict__ for r in plan.repairs],
+            "ambiguous": plan.ambiguous, "unresolved": plan.unresolved, "plan_digest": digest,
+        }, indent=2, default=str), encoding="utf-8")
+        _step(report, "repair-plan", broken=len(broken), repairs=count, ambiguous=ambiguous,
+              unresolved=len(plan.unresolved), digest=digest)
+        if ambiguous:
+            raise NightStopped("skipped", f"{ambiguous} ambiguous repair(s)")
+        if not count:
+            return
+        outcome = apply_repairs(connection, plan.repairs)
+    applied, skipped = len(outcome["applied"]), len(outcome["skipped"])
+    (work / "repair-apply.json").write_text(json.dumps(outcome, indent=2, default=str), encoding="utf-8")
+    _step(report, "repair-apply", applied=applied, skipped=skipped)
+    # A skipped item can sit beside committed repairs, so the count alone isn't enough.
+    if applied != count or skipped != 0:
+        raise NightStopped("failed", f"repair apply not clean (applied {applied}, skipped {skipped})")
 
 
 def _scan_args(config: Config, root: str, out: Path) -> list[str]:
@@ -267,22 +278,64 @@ def _scans(config: Config, report: dict, work: Path, dry: dict[str, dict]) -> No
 
 
 STAGES = (
-    ("inspect", "comic_automation.archive.cli", ()),
-    ("archive-sha", "comic_automation.archive.hash_cli", ("--enqueue-missing",)),
-    ("page-sha", "comic_automation.archive.page_hash_cli", ("--enqueue-missing",)),
+    ("inspect", "comic_automation.archive.cli", (), "inspect_archive"),
+    ("archive-sha", "comic_automation.archive.hash_cli", ("--enqueue-missing",), "calculate_archive_hash"),
+    ("page-sha", "comic_automation.archive.page_hash_cli", ("--enqueue-missing",), "hash_archive_pages"),
 )
 _ALL_STAGES = STAGES  # tests switch STAGES off and back on through this
 
+# A batch where this many books still on disk fail is treated as broken,
+# even if some succeeded (the rule the step 5 drain ran under, step_e2).
+STAGE_FAILURE_LIMIT = 500
+
+
+def _on_disk_failures(config: Config, job_type: str, since: str) -> int:
+    """Jobs of *job_type* that failed since *since* for books still on disk.
+
+    Old queued jobs whose archive has no current location fail by design
+    (the book was moved or deleted before its job ran), so they don't count.
+    """
+    def read(connection: sqlite3.Connection) -> int:
+        return connection.execute(
+            "SELECT COUNT(*) FROM jobs j WHERE j.job_type = ? AND j.updated_at >= ?"
+            " AND j.failure_category IS NOT NULL AND j.status IN ('pending', 'failed')"
+            " AND EXISTS (SELECT 1 FROM file_locations l WHERE l.archive_id = j.archive_id AND l.is_current = 1)",
+            (job_type, since)).fetchone()[0]
+    return read_consistent_snapshot(config.database, read, context="stage failures").result
+
 
 def _stages(config: Config, report: dict, work: Path) -> None:
-    for name, module, extra in STAGES:
+    """Run one bounded batch per stage, judged by its results, not its exit code.
+
+    The stage CLIs exit 0 after a completed batch even when jobs failed, so
+    a corrupt book would otherwise end the night ``ok`` with no notice. A
+    batch stops the night (``failed``, later stages not run) when nothing
+    succeeded but books still on disk failed, or when more than
+    STAGE_FAILURE_LIMIT of them failed. Smaller on-disk failure counts let
+    the night finish as ``attention``, which is announced like a bad night.
+    """
+    attention = []
+    for name, module, extra, job_type in STAGES:
         out = work / f"stage-{name}.json"
+        # jobs.updated_at is SQLite CURRENT_TIMESTAMP: UTC, to the second.
+        since = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         code = _run(config, ["-m", module, "--database", str(config.database), *extra,
                              "--limit", str(config.stage_limit), "--json-output", str(out)],
                     work / f"stage-{name}.log")
-        _step(report, "stage", stage=name, exit=code, result=_load(out) if out.is_file() else None)
-        if code != 0:
+        result = _load(out) if out.is_file() else {}
+        failures = _on_disk_failures(config, job_type, since)
+        _step(report, "stage", stage=name, exit=code, processed=result.get("processed"),
+              succeeded=result.get("succeeded"), terminally_failed=result.get("terminally_failed"),
+              on_disk_failures=failures)
+        if code != 0 or not result:
             raise NightStopped("failed", f"stage {name} exited {code}")
+        if (not result.get("succeeded") and failures) or failures > STAGE_FAILURE_LIMIT:
+            raise NightStopped("failed", f"stage {name}: {failures} on-disk book(s) failed, "
+                                         f"{result.get('succeeded', 0)} succeeded")
+        if failures:
+            attention.append(f"{name}: {failures} on-disk book(s) failed")
+    if attention:
+        raise NightStopped("attention", "; ".join(attention))
 
 
 def _busy_processes(words: Sequence[str]) -> str:
