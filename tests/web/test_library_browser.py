@@ -218,6 +218,22 @@ def test_the_last_push_says_when_it_needs_attention(library_console, browser):  
         "Last push (4): edited 2 of 2 books. Its undo needs attention: 1 of the books weren't restored.")
 
 
+def test_a_push_running_when_the_page_loads_is_followed_to_the_end(library_console, browser):  # noqa: F811
+    # Connector on #337: reloading during a push left the card on "running".
+    page = browser.new_context().new_page()
+    running = {"pending": [{"id": 1, "description": "Add Full Color", "books": 2, "pushing": True}],
+               "pushes": [{"id": 5, "finished_at": None, "undone_at": None, "summary": None}]}
+    finished = {"pending": [], "pushes": [{"id": 5, "finished_at": "2027-01-01T03:00:00+00:00", "undone_at": None,
+                                           "summary": {"books": 2, "edited": 2, "unchanged": 0, "skipped": {}}}]}
+    replies = [running, running]
+    page.route("**/api/library/changes", lambda route: route.fulfill(json=replies.pop(0) if replies else finished))
+    expect = sync_api.expect
+    page.goto(_login_url(library_console))
+    expect(page.locator("#library-last-push")).to_have_text("Push 5 is running.")
+    expect(page.locator("#library-last-push")).to_have_text("Last push (5): edited 2 of 2 books.", timeout=20000)
+    expect(page.locator("#library-changes-list li")).to_have_count(0)
+
+
 @pytest.fixture
 def two_library_console(tmp_path):
     comix, manga = tmp_path / "Comix", tmp_path / "Manga"
