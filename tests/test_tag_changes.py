@@ -232,6 +232,28 @@ def test_a_push_whose_plan_went_missing_is_flagged_not_replayed(lib, monkeypatch
     assert do_push(lib)["message"] == "nothing is pending"
 
 
+def test_a_relative_plans_folder_is_stored_whole_so_a_resume_finds_it(lib, monkeypatch):
+    # Connector on #336: a relative plan path, resumed from another folder,
+    # looked like a push that touched nothing and was replayed.
+    book = [str(lib["c"])]
+    stage(lib["changes"], lib["index"], operation="remove", tag="Big Eyes", paths=book)
+    stage(lib["changes"], lib["index"], operation="rename", tag="Bigeyes", new_tag="Big Eyes", paths=book)
+    real_finish = tag_changes._finish
+    monkeypatch.chdir(lib["tmp"])
+    monkeypatch.setattr(tag_changes, "_finish", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        push(lib["changes"], lib["index"], "state/plans")  # the book is rewritten, then the push stops
+    monkeypatch.setattr(tag_changes, "_finish", real_finish)
+    elsewhere = lib["tmp"] / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    result = push(lib["changes"], lib["index"], "state/plans")
+
+    assert result["resumed"] is True and tags_of(lib["c"]) == "Big Eyes"
+    assert Path(history(lib["changes"])[0]["plan"]).is_absolute()
+
+
 def test_a_push_stopped_while_writing_its_plan_goes_back_in_the_queue(lib, monkeypatch):
     stage(lib["changes"], lib["index"], operation="remove", tag="Color")
     monkeypatch.setattr(tag_changes.os, "rename", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
