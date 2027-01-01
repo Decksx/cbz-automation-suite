@@ -479,6 +479,11 @@ def test_undo_leaves_a_book_apply_never_replaced(library, tmp_path, monkeypatch)
 
     assert (counts["restored"], counts["already_restored"], counts["skipped"]) == (2, 1, 0)
     assert all(read_info(library[key]) == infos[key] for key in "abc")
+    # Its undo counted the book apply never replaced as restored, so applying
+    # again would leave an edit no later undo puts back. A redo is a new plan.
+    with pytest.raises(Refused, match="has been undone"):
+        run(path, plan)
+    assert all(read_info(library[key]) == infos[key] for key in "abc")
 
 
 def test_undo_restores_the_original_comicinfo_exactly(library, tmp_path):
