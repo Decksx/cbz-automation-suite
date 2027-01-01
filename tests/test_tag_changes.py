@@ -11,6 +11,7 @@ What these would catch:
   safe to repeat) instead of flagged;
 - a push stopped while writing its plan wedging the queue, instead of its
   changes going back in the queue untouched;
+- a book that failed once and was edited on resume still counted as skipped;
 - a change staged while a push runs being swept into that push;
 - cancel dropping a change a push has started on;
 - undo not restoring every book, or leaving the changes marked pushed, or
@@ -178,6 +179,30 @@ def test_a_push_that_stops_partway_resumes_its_own_plan(lib, monkeypatch):
     assert [c["tag"] for c in pending(lib["changes"])] == ["Later"]  # staged after: next push
     assert do_push(lib)["edited"] == 1
     assert tags_of(lib["d"]) == "Monochrome, Later"
+
+
+def test_a_book_skipped_then_edited_on_resume_isnt_reported_skipped(lib, monkeypatch):
+    stage(lib["changes"], lib["index"], operation="remove", tag="Color")
+    real, calls = tag_edit.rewrite_book, []
+
+    def flaky_then_stop(path, entry_name, new_comicinfo):
+        calls.append(Path(path).name)
+        if len(calls) == 1:
+            raise OSError("the file is in use")  # a passing error: this book is skipped
+        raise KeyboardInterrupt  # then the job is stopped
+
+    monkeypatch.setattr(tag_edit, "rewrite_book", flaky_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        do_push(lib)
+    monkeypatch.setattr(tag_edit, "rewrite_book", real)
+
+    result = do_push(lib)
+
+    assert result["resumed"] is True and result["edited"] == 2 and result["skipped"] == {}
+    assert tags_of(lib["a"]) == "Bigeyes"
+    db = tag_changes.connect(lib["changes"], readonly=True)
+    assert {r[0] for r in db.execute("SELECT result FROM change_books")} == {"edited"}
+    db.close()
 
 
 def test_a_push_whose_plan_went_missing_is_flagged_not_replayed(lib, monkeypatch):

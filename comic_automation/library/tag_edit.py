@@ -526,6 +526,9 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int, 
     plan = _check_plan(plan_path, expect_digest, expect_count)
     journal = Journal(journal_path(plan_path))
     records = journal.records()
+    if any(r["step"] in ("restored", "restore_skipped") for r in records):
+        # Undo marks books as restored; an edit after that would be one it skips.
+        raise Refused("this plan has been undone; make a new plan to edit these books again")
     edited = {r["index"] for r in records if r["step"] == "edited"}
     intents = {r["index"] for r in records if r["step"] == "intent"}
     summary = {"edited": 0, "already_done": 0, "skipped": 0}

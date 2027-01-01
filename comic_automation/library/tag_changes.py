@@ -283,7 +283,8 @@ def _finish(db, push_id: int, plan_path: Path, plan: dict, applied: dict) -> dic
     """Record each book's result, close the push, and mark its changes pushed."""
     records = tag_edit.Journal(journal_path(plan_path)).records()
     edited = {r["index"] for r in records if r["step"] == "edited"}
-    reasons = {r["index"]: r["reason"] for r in records if r["step"] == "skipped"}
+    # A book skipped once and edited when the push resumed counts as edited only.
+    reasons = {r["index"]: r["reason"] for r in records if r["step"] == "skipped" and r["index"] not in edited}
     results = []
     for i, entry in enumerate(plan["entries"]):
         result = "edited" if i in edited else f"skipped: {reasons.get(i, 'not reached')}"
