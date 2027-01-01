@@ -11,6 +11,7 @@ import datetime as dt
 import hashlib
 import json
 import sqlite3
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -199,7 +200,6 @@ def _fake(monkeypatch, results):
         out = Path(args[args.index("--json-output") + 1]) if "--json-output" in args else None
         module = args[1]
         key = ("dry" if "--dry-run" in args else "scan") if module.endswith("library.cli") else module
-        key = "apply" if "--confirm" in args else key
         code, body = results.get(key, (0, {}))
         if out is not None and body is not None:
             out.write_text(json.dumps(body), encoding="utf-8")
@@ -209,20 +209,43 @@ def _fake(monkeypatch, results):
     return calls
 
 
-PLAN = {"repairs": [{}], "ambiguous": [], "unresolved": [], "plan_digest": "d"}
 DRY = {"new": 0, "missing": 0, "errors": 0, "missing_skipped": None, "missing_digest": "e"}
+STAGE_OK = {"processed": 0, "succeeded": 0, "terminally_failed": 0}
+
+
+def test_the_repair_plan_is_built_once_and_that_plan_is_applied(night, monkeypatch):
+    """The witness for single planning: apply gets the very list the one plan produced."""
+    config, library, notices = night
+    (library / "moved").mkdir()
+    (library / "B.cbz").rename(library / "moved" / "B.cbz")
+    plans, applied_with = [], []
+    real_plan, real_apply = ns.plan_repairs, ns.apply_repairs
+
+    def plan(*args, **kwargs):
+        plans.append(real_plan(*args, **kwargs))
+        return plans[-1]
+
+    def apply(connection, repairs):
+        applied_with.append(repairs)
+        return real_apply(connection, repairs)
+    monkeypatch.setattr(ns, "plan_repairs", plan)
+    monkeypatch.setattr(ns, "apply_repairs", apply)
+    report = ns.run_night(config)
+    assert report["status"] == "ok", report
+    assert len(plans) == 1 and len(applied_with) == 1
+    assert applied_with[0] is plans[0].repairs and len(plans[0].repairs) == 1
+    assert str(library / "moved" / "B.cbz") in _current(config.database)
 
 
 def test_an_apply_with_a_skipped_repair_fails_the_night(night, monkeypatch):
     config, library, notices = night
-    _fake(monkeypatch, {
-        "comic_automation.database.backup_cli": (0, {"verified": True}),
-        "comic_automation.library.relocation_repair": (0, PLAN),
-        # The planned count was applied, but a skip sits beside it: still not clean.
-        "apply": (0, {"applied": {"applied": [{}], "skipped": [{}]}}),
-    })
+    (library / "moved").mkdir()
+    (library / "B.cbz").rename(library / "moved" / "B.cbz")
+    # The planned count was applied, but a skip sits beside it: still not clean.
+    monkeypatch.setattr(ns, "apply_repairs", lambda connection, repairs: {
+        "applied": list(repairs), "skipped": [{"reason": "test"}]})
     report = ns.run_night(config)
-    assert report["status"] == "failed" and "skipped 1" in report["reason"]
+    assert report["status"] == "failed" and "skipped 1" in report["reason"], report
     assert [n["status"] for n in notices] == ["failed"]
 
 
@@ -230,7 +253,6 @@ def test_a_dry_run_read_error_holds_the_night(night, monkeypatch):
     config, library, notices = night
     _fake(monkeypatch, {
         "comic_automation.database.backup_cli": (0, {"verified": True}),
-        "comic_automation.library.relocation_repair": (0, {**PLAN, "repairs": []}),
         "dry": (0, {**DRY, "errors": 1, "missing_skipped": "errors", "missing_digest": None}),
     })
     report = ns.run_night(config)
@@ -249,9 +271,9 @@ def test_the_stages_run_bounded_and_never_perceptual(night, monkeypatch):
     config.stage_limit = 17
     calls = _fake(monkeypatch, {
         "comic_automation.database.backup_cli": (0, {"verified": True}),
-        "comic_automation.library.relocation_repair": (0, {**PLAN, "repairs": []}),
         "dry": (0, DRY),
         "scan": (0, {**DRY, "changed": 0, "unchanged": 3}),
+        **{module: (0, STAGE_OK) for _, module, _, _ in ns._ALL_STAGES},
     })
     report = ns.run_night(config)
     assert report["status"] == "ok", report["reason"]
@@ -260,3 +282,97 @@ def test_the_stages_run_bounded_and_never_perceptual(night, monkeypatch):
         "comic_automation.archive.cli", "comic_automation.archive.hash_cli", "comic_automation.archive.page_hash_cli"]
     assert all(c[c.index("--limit") + 1] == "17" for c in stage_calls)
     assert not any("perceptual" in " ".join(c) for c in calls)
+
+
+# The stage tests below run the real stage CLIs. The fixture's A, B and D
+# are plain bytes, not zip files, so inspection fails each of them as a
+# corrupt archive; _book makes one that inspects and hashes cleanly.
+
+def _book(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("001.png", b"page one")
+    return path
+
+
+def _stage_steps(report: dict) -> list[dict]:
+    return [s for s in report["steps"] if s["step"] == "stage"]
+
+
+def test_corrupt_books_on_disk_beside_a_success_end_the_night_on_attention(night, monkeypatch):
+    """The stage CLI exits 0 here; only the failure count shows anything went wrong."""
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    _book(library / "good.cbz")
+    report = ns.run_night(config)
+    assert report["status"] == "attention", report
+    assert "inspect: 3 on-disk" in report["reason"]
+    inspect = _stage_steps(report)[0]
+    assert inspect["exit"] == 0 and inspect["succeeded"] == 1 and inspect["on_disk_failures"] == 3
+    assert [s["stage"] for s in _stage_steps(report)] == ["inspect", "archive-sha", "page-sha"]
+    assert [n["status"] for n in notices] == ["attention"]
+
+
+def test_a_stage_with_no_success_and_on_disk_failures_stops_before_the_next_stage(night, monkeypatch):
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    report = ns.run_night(config)
+    assert report["status"] == "failed" and "stage inspect" in report["reason"], report
+    assert [s["stage"] for s in _stage_steps(report)] == ["inspect"]
+    assert [n["status"] for n in notices] == ["failed"]
+
+
+def test_too_many_on_disk_failures_stop_the_night_even_beside_successes(night, monkeypatch):
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    monkeypatch.setattr(ns, "STAGE_FAILURE_LIMIT", 2)
+    _book(library / "good.cbz")
+    report = ns.run_night(config)
+    assert report["status"] == "failed" and "3 on-disk" in report["reason"], report
+    assert [s["stage"] for s in _stage_steps(report)] == ["inspect"]
+
+
+def test_failed_jobs_for_books_no_longer_on_disk_do_not_count(night, monkeypatch):
+    """A, B and D are deleted, so the night marks them missing and their
+    queued inspect jobs fail. Those failures are expected and exempt; only
+    the new good book counts, and it succeeds."""
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    for name in ("A", "B", "D"):
+        (library / f"{name}.cbz").unlink()
+    _book(library / "good.cbz")
+    report = ns.run_night(config)
+    assert report["status"] == "ok", report
+    inspect = _stage_steps(report)[0]
+    assert inspect["succeeded"] == 1 and inspect["on_disk_failures"] == 0
+    with sqlite3.connect(config.database) as connection:
+        stale = connection.execute("SELECT COUNT(*) FROM jobs WHERE job_type = 'inspect_archive'"
+                                   " AND failure_category IS NOT NULL").fetchone()[0]
+    assert stale == 3  # the failures happened; they just weren't counted
+
+
+def test_failures_from_an_earlier_night_are_not_counted_again(night, monkeypatch):
+    """Last night's corrupt books stay failed in the queue; tonight only judges tonight's jobs."""
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    _book(library / "good.cbz")
+    assert ns.run_night(config)["status"] == "attention"
+    # Age every job, so a same-second rerun can't blur "tonight" in the test.
+    with sqlite3.connect(config.database) as connection:
+        connection.execute("UPDATE jobs SET updated_at = '2000-01-01 00:00:00'")
+    report = ns.run_night(config)
+    assert _stage_steps(report)[0]["on_disk_failures"] == 0, report
+
+
+def test_a_stage_that_writes_no_report_fails_the_night(night, monkeypatch):
+    config, library, notices = night
+    monkeypatch.setattr(ns, "STAGES", ns._ALL_STAGES)
+    _fake(monkeypatch, {
+        "comic_automation.database.backup_cli": (0, {"verified": True}),
+        "dry": (0, DRY),
+        "scan": (0, {**DRY, "changed": 0, "unchanged": 3}),
+        "comic_automation.archive.cli": (0, None),  # exit 0, but no JSON written
+    })
+    report = ns.run_night(config)
+    assert report["status"] == "failed" and "stage inspect" in report["reason"], report
+    assert [s["stage"] for s in _stage_steps(report)] == ["inspect"]
