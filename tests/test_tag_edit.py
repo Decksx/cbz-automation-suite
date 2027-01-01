@@ -180,7 +180,7 @@ def test_plan_reads_only_and_skips_no_ops_and_changed_books(library, tmp_path):
 
     assert tree(tmp_path / "X") == before
     assert [Path(e["source"]).name for e in plan["entries"]] == ["2.cbz"]
-    assert plan["entries"][0]["old_value"] == "color" and plan["entries"][0]["new_value"] == "color, Big Eyes"
+    assert plan["entries"][0]["changes"] == {"tags": {"old": "color", "new": "color, Big Eyes"}}
     assert sorted((Path(s["source"]).name, s["reason"]) for s in plan["skipped"]) == [
         ("1.cbz", "already as asked"), ("3.cbz", "changed since it was indexed")]
 
@@ -196,6 +196,33 @@ def test_plan_notes_an_edit_over_a_tenth_of_a_library(library, tmp_path):
     plan = build_plan(library["index"], None, operation="remove", tag="Color")
     assert len(plan["entries"]) == 3
     assert len(plan["backup_notes"]) == 1 and "3 of 4 books" in plan["backup_notes"][0]
+
+
+def test_plan_book_applies_ops_in_order_across_both_fields(library):
+    ops = [{"operation": "rename", "field": "tags", "tag": "big eyes", "new_tag": "Bigeyes"},
+           {"operation": "add", "field": "tags", "tag": "Sepia"},
+           {"operation": "remove", "field": "genre", "tag": "drama"}]
+    entry, reason = tag_edit.plan_book(library["a"], str(library["comix"]), ops)
+    assert reason is None
+    assert entry["changes"] == {"genre": {"old": "Drama", "new": ""},
+                                "tags": {"old": "Color, Big Eyes", "new": "Color, Bigeyes, Sepia"}}
+
+    # An add undone by a later remove leaves the book alone.
+    undone = [{"operation": "add", "field": "tags", "tag": "Sepia"},
+              {"operation": "remove", "field": "tags", "tag": "sepia"}]
+    assert tag_edit.plan_book(library["a"], str(library["comix"]), undone) == (None, "already as asked")
+
+
+def test_a_plan_from_before_per_field_changes_still_applies(library, tmp_path):
+    path, plan = plan_file(library, tmp_path, None, operation="remove", tag="Color")
+    for entry in plan["entries"]:  # the layout #335 wrote
+        change = entry.pop("changes")["tags"]
+        entry["old_value"], entry["new_value"] = change["old"], change["new"]
+    plan["digest"] = tag_edit.plan_digest(plan)
+    path.write_text(json.dumps(plan), encoding="utf-8")
+
+    assert run(path, plan)["edited"] == 3
+    assert tag_edit.field_value(read_info(library["a"]), "tags") == "Big Eyes"
 
 
 # -------------------------------------------------------------------- apply
@@ -289,7 +316,7 @@ def test_apply_refuses_a_wrong_digest_or_count_or_an_edited_plan(library, tmp_pa
         with pytest.raises(Refused):
             apply_plan(path, **{**good, **bad})
     edited = json.loads(path.read_text(encoding="utf-8"))
-    edited["entries"][0]["new_value"] = "Something else"
+    edited["entries"][0]["changes"]["tags"]["new"] = "Something else"
     path.write_text(json.dumps(edited), encoding="utf-8")
     with pytest.raises(Refused, match="edited"):
         apply_plan(path, **good)
