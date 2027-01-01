@@ -38,7 +38,8 @@ except the two wiring call sites named in §1, which codex-lead owns and reviews
     read-only tasks** (dry runs) can be admitted until M6 supplies a real
     watcher probe. A writing run refuses as watcher-unknown. That is the
     conservative default the design asks for, stated as a limitation rather
-    than hidden.
+    than hidden. (Since 2027-01-01 a normal maintenance run and a tag push
+    use fresh watcher absence instead; see `watcher_gate.ABSENCE_WRITERS`.)
 - **Runner** (`runner.main`): load the console config from the inspected state
   home (`console.toml`, the same file the server read), build the same
   `LaunchRegistry`, and pass `registry=registry.reconstruct` to `Runner.start`.
