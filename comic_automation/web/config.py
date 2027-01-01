@@ -72,6 +72,11 @@ class ConsoleConfig:
     settings: dict[str, Setting] = field(default_factory=dict)
 
     @property
+    def library_state(self) -> Path:
+        """Where the tag index, staged tag changes and tag plans live."""
+        return Path(self.config_path).parent / "library"
+
+    @property
     def fixed_values(self) -> dict[str, str]:
         """Values for schema parameters of type ``fixed``, keyed by their ``source``.
 
@@ -79,9 +84,14 @@ class ConsoleConfig:
         variables, so a setting the watcher would otherwise read from the
         environment (its media naming registry) has to reach it on the command
         line instead. Without this the console's watcher silently fell back to
-        legacy naming (2026-12-30).
+        legacy naming (2026-12-30). The tag push gets its files the same way.
         """
-        return {"naming.number_style_registry": self.number_style_registry}
+        return {
+            "naming.number_style_registry": self.number_style_registry,
+            "library.tag_index": str(self.library_state / "tag_index.sqlite3"),
+            "library.tag_changes": str(self.library_state / "tag_changes.sqlite3"),
+            "library.plans_dir": str(self.library_state / "plans"),
+        }
 
     def report(self) -> dict[str, dict[str, Any]]:
         """The ``GET /api/config`` payload: every value with its provenance."""
