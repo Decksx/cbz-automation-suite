@@ -66,6 +66,8 @@ that would also allow writing maintenance jobs. M6b grants absence authority
 only to a registry-verified `tool_id=watcher`, `kind=service`, `readonly=false`,
 `dry_run=false`, `effects=[service]` start. Other requests retain the current
 `watcher_unknown` policy: dry runs may run, normal maintenance remains refused.
+(Changed 2027-01-01 at David's request: a normal maintenance run and a tag push
+now take the same fresh absence proof, listed in `watcher_gate.ABSENCE_WRITERS`.)
 Read-only tasks may coexist with a watcher; another service, a writing task or
 any uncertain row blocks its start under the existing compatibility matrix.
 
