@@ -155,16 +155,13 @@ def test_only_the_verified_service_classification_can_select_fresh_authority(fix
     assert not (state.path / 'jobs').exists()
 
 
-def test_watcher_absence_does_not_grant_normal_maintenance_permission(fixture):
-    _, _, _, observer, store, _, _, _ = fixture
-    obs = observer(lambda *a, **k: pytest.fail('maintenance must not use the start observer'))
-    request = VerifiedRequest('maintenance', 'tester', {'fixture': True}, readonly=False, dry_run=False)
-    with pytest.raises(JobRefused, match='WATCHER_UNKNOWN'):
-        store(request=request, watcher_start_observer=obs).admit({})
+# Library writers that take fresh watcher absence. Maintenance joined the tag
+# push on 2027-01-01: David asked for its real runs to work from the console.
+WRITERS = ['tag_push', 'maintenance']
 
 
-def _push(dry_run=False):
-    return VerifiedRequest('tag_push', 'tester', {'fixture': True}, readonly=dry_run, dry_run=dry_run,
+def _push(dry_run=False, tool='tag_push'):
+    return VerifiedRequest(tool, 'tester', {'fixture': True}, readonly=dry_run, dry_run=dry_run,
                            effects=('writes_files',))
 
 
@@ -176,35 +173,38 @@ def _watch_root(tmp_path):
     return read_watch_root(source)
 
 
-def test_a_tag_push_is_admitted_when_the_watcher_is_freshly_absent(fixture, tmp_path):
+@pytest.mark.parametrize('tool', WRITERS)
+def test_a_library_writer_is_admitted_when_the_watcher_is_freshly_absent(fixture, tmp_path, tool):
     # The production server's legacy observation is always unknown, so without
-    # this a normal push would be refused even with the watcher stopped.
+    # this a normal run would be refused even with the watcher stopped.
     _, _, _, observer, store, _, _, _ = fixture
     root = _watch_root(tmp_path)
     obs = observer(lambda *a, **k: stopped(identity_key=root.mutex_name), source=root.source)
-    row = store(request=_push(), watcher_start_observer=obs).admit({})
-    assert (row['tool_id'], row['state'], row['readonly']) == ('tag_push', 'admitted', 0)
+    row = store(request=_push(tool=tool), watcher_start_observer=obs).admit({})
+    assert (row['tool_id'], row['state'], row['readonly']) == (tool, 'admitted', 0)
 
 
+@pytest.mark.parametrize('tool', WRITERS)
 @pytest.mark.parametrize('seen', ['running', 'unknown', 'other root'])
-def test_a_tag_push_is_refused_unless_the_watcher_is_freshly_absent(fixture, tmp_path, seen):
+def test_a_library_writer_is_refused_unless_the_watcher_is_freshly_absent(fixture, tmp_path, seen, tool):
     state, _, _, observer, store, _, _, _ = fixture
     root = _watch_root(tmp_path)
     result = {'running': stopped(identity_key=root.mutex_name, state='running', owner='external'),
               'unknown': w.unknown(), 'other root': stopped()}[seen]
     obs = observer(lambda *a, **k: result, source=root.source)
     with pytest.raises(JobRefused, match='^WATCHER_RUNNING:'):
-        store(request=_push(), watcher_start_observer=obs).admit({})
+        store(request=_push(tool=tool), watcher_start_observer=obs).admit({})
     with pytest.raises(JobRefused, match='^WATCHER_RUNNING:'):
-        store(request=_push()).admit({})  # no observer at all
+        store(request=_push(tool=tool)).admit({})  # no observer at all
     assert rows(state) == []
 
 
-def test_a_dry_run_push_never_asks_about_the_watcher(fixture):
+@pytest.mark.parametrize('tool', WRITERS)
+def test_a_dry_run_never_asks_about_the_watcher(fixture, tool):
     _, _, _, observer, store, _, _, _ = fixture
     obs = observer(lambda *a, **k: pytest.fail('a dry run must not observe the watcher'))
-    row = store(request=_push(dry_run=True), watcher_start_observer=obs).admit({})
-    assert (row['tool_id'], row['readonly']) == ('tag_push', 1)
+    row = store(request=_push(dry_run=True, tool=tool), watcher_start_observer=obs).admit({})
+    assert (row['tool_id'], row['readonly']) == (tool, 1)
 
 
 def test_expiry_is_consumed_after_waiting_for_the_sqlite_write_slot(fixture, monkeypatch):
