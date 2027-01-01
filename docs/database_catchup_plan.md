@@ -250,6 +250,36 @@ failure. Then a scheduled task on OfficePC at 05:00 MST runs steps 1 to
   watcher, Komga deletes, cleanup scripts, manual moves), and the
   watcher stays untouched.
 
+*As built (comic #334, `comic_automation/library/nightly_sync.py`; not
+scheduled until David approves the policy on board 314).* Where this
+differs from the paragraphs above, the as-built text is the one that
+applies:
+- **Repairs plan once and apply that plan.** The night calls the same
+  `plan_repairs` and `apply_repairs` functions the repair command uses,
+  in-process: one plan is built, its report, count and digest are saved,
+  and that same in-memory plan is applied, with the per-item SHA and
+  ownership re-checks. An ambiguous item skips the night before any
+  write, and an apply that skips anything fails it.
+- **Stage batches are judged by their results, not their exit code.** The
+  stage commands exit 0 even when jobs fail. After each batch the night
+  counts that stage's jobs which failed during the batch for books that
+  still have a current location (failures for books no longer on disk are
+  expected and don't count), the rule the step 5 drain used. Nothing
+  succeeded and at least one on-disk failure, or more than 500 on-disk
+  failures, stops the night as `failed` and no later stage runs. Fewer
+  failures let the night finish as `attention`, which is reported like a
+  bad night so someone looks at the books.
+- **Not every bad night is zero writes.** The night is `skipped`, with
+  nothing in the database changed, when a root is missing, Camelia is
+  running, the backup isn't verified or the plan has an ambiguous item.
+  It's `held` when a dry run has a read error or no digest, or a root
+  would go over its cap. A held night keeps the hash-proven re-links,
+  because the dry runs can only count missing books correctly after
+  them, but registers nothing and marks nothing missing. Every root is
+  dry-run and checked before any real scan.
+- **Cap:** 1% of the root's current locations, rounded to the nearest
+  whole number (halves round up), with a floor of 25.
+
 ## Code needed (small, one concern each)
 
 - **a. Guarded reconcile.** Inventory first, then the repair plan, then
