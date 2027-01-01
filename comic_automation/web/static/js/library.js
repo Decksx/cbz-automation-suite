@@ -330,5 +330,7 @@ export async function startLibrary({ announce, openJob } = {}) {
   $("library-next").addEventListener("click", () => { offset += PAGE; run(); });
 
   await loadStatus();
-  await loadChanges();
+  // A push that was already running when the page loaded is followed to the end too.
+  const latest = (await loadChanges())?.pushes?.[0];
+  if (latest && !latest.finished_at) watchPush();
 }
