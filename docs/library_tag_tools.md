@@ -177,6 +177,8 @@ python -m comic_automation.library.tag_edit undo --plan PLAN.json
   same checks as apply.
 - A book changed again since the edit is recorded as `restore_skipped`, not
   overwritten.
+- Once a plan has been undone, apply refuses it. To make the edit again,
+  write a new plan.
 
 ## 7. Stage tag changes, then push them together
 
