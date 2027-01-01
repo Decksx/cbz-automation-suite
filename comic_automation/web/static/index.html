@@ -180,6 +180,19 @@
             <input id="library-plan-mirror" type="text" value="F:\comics-backup" autocomplete="off">
           </div>
           <pre id="library-plan-command" class="command" tabindex="0" aria-label="Command that writes the plan"></pre>
+          <div id="library-stage-row" class="actions" hidden>
+            <button id="library-stage" type="button">Stage this change</button>
+          </div>
+          <p id="library-stage-status" role="status"></p>
+        </section>
+        <section id="library-changes" aria-labelledby="library-changes-heading" hidden>
+          <h3 id="library-changes-heading">Staged tag changes</h3>
+          <p class="hint">Staging changes no book. Push rewrites each book once, with all its staged changes, as a
+            console job. Stop the watcher and Camelia first.</p>
+          <ul id="library-changes-list"></ul>
+          <div class="actions"><button id="library-push" type="button">Push staged changes</button></div>
+          <p id="library-push-status" role="status"></p>
+          <p id="library-last-push"></p>
         </section>
       </section>
       <section class="card" aria-labelledby="server-heading">
