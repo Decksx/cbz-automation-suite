@@ -330,7 +330,8 @@ def _plan_missing(db, push_id: int, plan_path: Path) -> dict:
 def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
          dry_run: bool = False, progress=None) -> dict:
     """Apply every pending change, rewriting each book once. See the module docstring."""
-    index, plans_dir = Path(index), Path(plans_dir)
+    # Stored whole, so a resume or undo from another folder finds the plan and journal.
+    index, plans_dir = Path(index).resolve(), Path(plans_dir).resolve()
     if not Path(changes).exists():
         return {"books": 0, "message": "nothing is staged"}
     db = connect(changes, readonly=dry_run)
