@@ -41,6 +41,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import time
 import zipfile
@@ -221,11 +222,35 @@ def rewrite_comicinfo(payload: bytes, field: str, value: str) -> bytes:
     return bom + text.encode("utf-8")
 
 
+ZIP64_EXTRA = 0x0001
+
+
+def _portable_extra(extra: bytes) -> bytes:
+    """An entry's extra fields (timestamps and the like) without the ZIP64 record.
+
+    ZIP64 sizes and offsets describe where the entry sits in its archive, so the
+    writer makes a new one when it needs it. Everything else is kept as is.
+    """
+    kept, at = [], 0
+    while at < len(extra):
+        if at + 4 > len(extra):
+            raise zipfile.BadZipFile("an entry has a malformed extra field")
+        header_id, size = struct.unpack_from("<HH", extra, at)
+        end = at + 4 + size
+        if end > len(extra):
+            raise zipfile.BadZipFile("an entry has a malformed extra field")
+        if header_id != ZIP64_EXTRA:
+            kept.append(extra[at:end])
+        at = end
+    return b"".join(kept)
+
+
 def _clone(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
-    """A fresh entry header with the original's name, time and attributes."""
+    """A fresh entry header with the original's name, time, attributes and extra fields."""
     clone = zipfile.ZipInfo(info.filename, date_time=info.date_time)
     clone.compress_type = info.compress_type
     clone.comment = info.comment
+    clone.extra = _portable_extra(info.extra)
     clone.create_system = info.create_system
     clone.external_attr = info.external_attr
     clone.internal_attr = info.internal_attr
@@ -234,7 +259,8 @@ def _clone(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
 
 
 def _listing(archive: zipfile.ZipFile, skip: str) -> list[tuple]:
-    return [(info.filename, info.file_size, info.CRC) for info in archive.infolist() if info.filename != skip]
+    return [(info.filename, info.file_size, info.CRC, info.date_time, info.external_attr,
+             _portable_extra(info.extra)) for info in archive.infolist() if info.filename != skip]
 
 
 def _replace(partial: Path, path: Path) -> None:
@@ -462,6 +488,7 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) 
     for index, entry in enumerate(plan["entries"]):
         if index in edited:
             summary["already_done"] += 1
+            touched.append(index)  # re-read: the run may have stopped before the index refresh
             continue
         source = Path(entry["source"])
         source.with_name(source.name + PARTIAL_SUFFIX).unlink(missing_ok=True)
@@ -514,19 +541,25 @@ def undo_plan(plan_path: str | Path) -> dict:
     records = journal.records()
     originals = {r["index"]: r for r in records if r["step"] == "intent"}
     restored = {r["index"] for r in records if r["step"] == "restored"}
-    edited = [r["index"] for r in records if r["step"] == "edited"]
+    edited = {r["index"] for r in records if r["step"] == "edited"}
     counts = {"restored": 0, "already_restored": 0, "skipped": 0}
     touched: list[int] = []
-    for index in reversed(list(dict.fromkeys(edited))):
+    # Every book apply started on, newest first: a crash can come after a swap
+    # and before its "edited" line, and the new ComicInfo still shows it.
+    for index in reversed(list(originals)):
         if index in restored:
             counts["already_restored"] += 1
+            touched.append(index)  # re-read: the run may have stopped before the index refresh
             continue
         entry = plan["entries"][index]
         source = Path(entry["source"])
         original = base64.b64decode(originals[index]["original"])
         try:
             entry_name, payload = _read_comicinfo(source)
-            if _sha256(payload) != entry["new_sha256"]:
+            digest = _sha256(payload)
+            if digest != entry["new_sha256"]:
+                if index not in edited and digest == entry["comicinfo_sha256"]:
+                    continue  # apply stopped before replacing this book: nothing to undo
                 raise ValueError("changed since the edit")
             rewrite_book(source, entry_name, original)
         except ARCHIVE_ERRORS + XML_ERRORS as exc:
