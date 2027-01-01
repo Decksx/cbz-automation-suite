@@ -118,6 +118,73 @@ def test_plan_box_writes_a_tag_edit_command_that_plans(library_console, browser,
     assert json.loads(capsys.readouterr().out)["books"] == 106
 
 
+def _record_runs(page, path, reply):
+    """Answer one POST to ``path`` with ``reply`` and keep the request body."""
+    sent = []
+
+    def handle(route):
+        sent.append(json.loads(route.request.post_data or "{}"))
+        route.fulfill(status=202, json=reply)
+
+    page.route(f"**{path}", handle)
+    return sent
+
+
+def test_stage_cancel_and_push_from_the_card(library_console, browser):  # noqa: F811
+    page = browser.new_context().new_page()
+    page.goto(_login_url(library_console))
+    expect = sync_api.expect
+    expect(page.locator("#library-status")).to_contain_text("106 books indexed")
+    expect(page.locator("#library-changes")).to_be_hidden()  # nothing staged yet
+    page.fill("#library-tags", "color")
+    page.click("#library-search")
+    expect(page.locator("#library-count")).to_have_text("106 books match. Showing 1-100.")
+
+    expect(page.locator("#library-stage-row")).to_be_hidden()  # a move or quarantine isn't staged
+    page.select_option("#library-plan-action", "rename")
+    page.fill("#library-plan-new-tag", "Colour")
+    page.click("#library-stage")
+    expect(page.locator("#library-stage-status")).to_have_text("Staged for 106 books. Push when you're ready.")
+    items = page.locator("#library-changes-list li")
+    expect(items).to_have_count(1)
+    expect(items.first).to_contain_text('Rename "color" to "Colour" in Tags: 106 books')
+
+    items.first.get_by_role("button", name="Cancel").click()
+    expect(page.locator("#library-changes")).to_be_hidden()
+
+    page.select_option("#library-plan-action", "add")
+    page.fill("#library-plan-tag", "Full Color")
+    page.click("#library-stage")
+    expect(items).to_have_count(1)
+    expect(items.first).to_contain_text('Add "Full Color" to Tags: 106 books')
+
+    # Push builds the real command, then starts it in the same click.
+    sent = _record_runs(page, "/api/tools/tag_push/runs", {"job_id": "01TESTPUSH"})
+    page.click("#library-push")
+    expect(page.locator("#library-push-status")).to_have_text("Push started as job 01TESTPUSH. It's open in Jobs.")
+    assert len(sent) == 1
+    assert sent[0]["params"] == {"dry_run": False} and sent[0]["confirm_normal_run"] is True
+    assert len(sent[0]["seal_digest"]) == 64
+
+
+def test_the_last_push_says_when_it_needs_attention(library_console, browser):  # noqa: F811
+    page = browser.new_context().new_page()
+    replies = iter([
+        {"pending": [], "pushes": [{"id": 3, "finished_at": "2027-01-01T03:00:00+00:00", "undone_at": None,
+                                     "summary": {"attention": "its plan file P is missing"}}]},
+        {"pending": [], "pushes": [{"id": 4, "finished_at": "2027-01-01T03:00:00+00:00", "undone_at": None,
+                                     "summary": {"books": 2, "edited": 2, "unchanged": 0, "skipped": {},
+                                                 "undo": {"attention": "1 of the books weren't restored"}}}]},
+    ])
+    page.route("**/api/library/changes", lambda route: route.fulfill(json=next(replies)))
+    expect = sync_api.expect
+    page.goto(_login_url(library_console))
+    expect(page.locator("#library-last-push")).to_have_text("Push 3 needs attention: its plan file P is missing.")
+    page.reload()
+    expect(page.locator("#library-last-push")).to_have_text(
+        "Last push (4): edited 2 of 2 books. Its undo needs attention: 1 of the books weren't restored.")
+
+
 @pytest.fixture
 def two_library_console(tmp_path):
     comix, manga = tmp_path / "Comix", tmp_path / "Manga"
