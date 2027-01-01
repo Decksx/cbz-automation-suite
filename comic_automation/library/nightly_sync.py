@@ -182,7 +182,11 @@ def _load(path: Path) -> dict:
 
 def _preflight(config: Config, report: dict) -> None:
     absent = [root for root in config.roots if not Path(root).is_dir()]
-    busy = config.busy_check()
+    # A process list we couldn't read is not proof that Camelia is idle.
+    try:
+        busy = config.busy_check()
+    except Exception as error:
+        busy = f"process check failed ({type(error).__name__}: {error})"
     _step(report, "preflight", absent_roots=absent, busy=busy or None)
     if absent:
         raise NightStopped("skipped", "root missing or unreadable: " + ", ".join(absent))
@@ -364,13 +368,23 @@ def _stages(config: Config, report: dict, work: Path) -> None:
 
 
 def _busy_processes(words: Sequence[str]) -> str:
-    """Command lines of running processes that mention any of *words* (Windows)."""
+    """Command lines of running processes that mention any of *words* (Windows).
+
+    Raises when the process list can't be read (the query failed or printed
+    nothing), so the night is skipped instead of treating an unknown state as
+    a clear window.
+    """
     result = subprocess.run(
         ["powershell", "-NoProfile", "-Command",
          "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"],
         capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0 or not (result.stdout or "").strip():
+        raise RuntimeError(f"process query exited {result.returncode}: {(result.stderr or '').strip()[:200]}")
+    processes = json.loads(result.stdout)
+    if isinstance(processes, dict):  # ConvertTo-Json prints a lone object, not a list of one
+        processes = [processes]
     hits = []
-    for proc in json.loads(result.stdout or "[]"):
+    for proc in processes:
         line = (proc.get("CommandLine") or "")
         if any(w in line.lower() for w in words) and "nightly_sync" not in line:
             hits.append(f"{proc.get('ProcessId')}: {line[:120]}")
