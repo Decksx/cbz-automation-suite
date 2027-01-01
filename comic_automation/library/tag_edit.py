@@ -541,7 +541,6 @@ def undo_plan(plan_path: str | Path) -> dict:
     records = journal.records()
     originals = {r["index"]: r for r in records if r["step"] == "intent"}
     restored = {r["index"] for r in records if r["step"] == "restored"}
-    edited = {r["index"] for r in records if r["step"] == "edited"}
     counts = {"restored": 0, "already_restored": 0, "skipped": 0}
     touched: list[int] = []
     # Every book apply started on, newest first: a crash can come after a swap
@@ -558,8 +557,13 @@ def undo_plan(plan_path: str | Path) -> dict:
             entry_name, payload = _read_comicinfo(source)
             digest = _sha256(payload)
             if digest != entry["new_sha256"]:
-                if index not in edited and digest == entry["comicinfo_sha256"]:
-                    continue  # apply stopped before replacing this book: nothing to undo
+                if digest == entry["comicinfo_sha256"]:
+                    # Already the original: apply stopped before replacing it, or an
+                    # undo put it back and stopped before recording that.
+                    journal.write(index=index, step="restored")
+                    counts["already_restored"] += 1
+                    touched.append(index)
+                    continue
                 raise ValueError("changed since the edit")
             rewrite_book(source, entry_name, original)
         except ARCHIVE_ERRORS + XML_ERRORS as exc:
