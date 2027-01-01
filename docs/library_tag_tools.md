@@ -214,14 +214,19 @@ python -m comic_automation.library.tag_changes undo --changes CHANGES --push N
   `tag_edit apply` does: the same checks, journal and tag index update.
   `--dry-run` reports what would change and writes nothing.
 - Changes are applied to each book's current tags, so a book that changed
-  after staging still gets them. Applying a change twice is harmless.
+  after staging still gets them.
 - **A push that stops partway** resumes on the next push. A change can't be
-  cancelled while a push is working on it.
+  cancelled while a push is working on it. If the push's plan file has gone
+  missing, the push is marked as needing attention and its changes aren't
+  applied again, because some runs of changes aren't safe to repeat (remove
+  B, then rename A to B). Check those books and stage the changes again.
 - **Skipped books** (gone from disk, changed between planning and the
   rewrite, or a ComicInfo.xml that can't be edited) are counted in the push
   summary and not retried. Stage them again.
 - **Undo** puts back the original ComicInfo.xml of every book one push
-  edited, and marks its changes undone.
+  edited, and marks its changes undone. A book that changed since the push
+  is left alone. The push then stays pushed, its summary says how many books
+  need attention, and another undo retries them.
 - Stop the watcher and Camelia before a push or undo.
 
 ## Not covered yet

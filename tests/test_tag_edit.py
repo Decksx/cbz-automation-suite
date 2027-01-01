@@ -464,6 +464,29 @@ def test_undo_restores_a_book_swapped_before_its_edited_line(library, tmp_path):
     assert all(read_info(library[key]) == infos[key] for key in "abc")
 
 
+def test_undo_finishes_a_restore_it_stopped_before_recording(library, tmp_path, monkeypatch):
+    infos = {key: read_info(library[key]) for key in "abc"}
+    path, plan = plan_file(library, tmp_path, None, operation="remove", tag="Color")
+    run(path, plan)
+    real_write = tag_edit.Journal.write
+
+    def stop_at_restored(self, **record):
+        if record.get("step") == "restored":
+            raise KeyboardInterrupt  # the book is back; its line and the index refresh aren't
+        return real_write(self, **record)
+
+    monkeypatch.setattr(tag_edit.Journal, "write", stop_at_restored)
+    with pytest.raises(KeyboardInterrupt):
+        undo_plan(path)
+    monkeypatch.undo()
+
+    counts = undo_plan(path)
+
+    assert (counts["restored"], counts["already_restored"], counts["skipped"]) == (2, 1, 0)
+    assert all(read_info(library[key]) == infos[key] for key in "abc")
+    assert search(library["index"], ["color"])["total"] == 3  # every row re-read, the first one too
+
+
 def test_undo_leaves_a_book_apply_never_replaced(library, tmp_path, monkeypatch):
     infos = {key: read_info(library[key]) for key in "abc"}
     path, plan = plan_file(library, tmp_path, None, operation="remove", tag="Color")
@@ -481,7 +504,7 @@ def test_undo_leaves_a_book_apply_never_replaced(library, tmp_path, monkeypatch)
 
     counts = undo_plan(path)
 
-    assert (counts["restored"], counts["skipped"]) == (2, 0)
+    assert (counts["restored"], counts["already_restored"], counts["skipped"]) == (2, 1, 0)
     assert all(read_info(library[key]) == infos[key] for key in "abc")
 
 
