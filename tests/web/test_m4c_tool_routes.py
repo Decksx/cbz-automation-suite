@@ -160,9 +160,9 @@ def test_tool_routes_require_a_session_and_csrf(web, library):
 def test_list_and_detail(web):
     app, auth, _ = web
     tools = call(app, "GET", "/api/tools", headers=auth).json["tools"]
-    # Both reviewed launch paths are offered; the watcher uses dedicated routes.
+    # The reviewed launch paths are offered; the watcher uses dedicated routes.
     assert {t["id"]: (t["launchable"], t["previewable"]) for t in tools} == {
-        "maintenance": (True, True), "watcher": (True, True)}
+        "maintenance": (True, True), "tag_push": (True, True), "watcher": (True, True)}
     detail = call(app, "GET", "/api/tools/maintenance", headers=auth).json
     assert detail["defaults"]["dry_run"] is True and detail["schema"]["id"] == "maintenance"
     assert call(app, "GET", "/api/tools/nope", headers=auth).status == 404
