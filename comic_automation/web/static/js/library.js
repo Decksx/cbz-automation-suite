@@ -140,7 +140,7 @@ export async function startLibrary({ announce, openJob } = {}) {
       command.textContent = "A tag can't contain a comma or semicolon: those separate tags.";
       return;
     }
-    const parts = ["python -m comic_automation.library.tag_edit plan", "--index", quote(settings.index),
+    const parts = [`${settings.run_prefix} comic_automation.library.tag_edit plan`, "--index", quote(settings.index),
       ...query.tags.flatMap((t) => ["--tag", quote(t)]), "--match", query.match];
     if (query.field) parts.push("--search-field", query.field);
     if (query.root) parts.push("--root", quote(query.root));
@@ -170,7 +170,7 @@ export async function startLibrary({ announce, openJob } = {}) {
       $("library-plan-command").textContent = "A tag or path contains a double quote; plan this one by hand.";
       return;
     }
-    const parts = ["python -m comic_automation.library.tag_bulk plan", "--index", quote(settings.index),
+    const parts = [`${settings.run_prefix} comic_automation.library.tag_bulk plan`, "--index", quote(settings.index),
       ...query.tags.flatMap((tag) => ["--tag", quote(tag)]), "--match", query.match];
     if (query.field) parts.push("--field", query.field);
     if (query.root) parts.push("--root", quote(query.root));
