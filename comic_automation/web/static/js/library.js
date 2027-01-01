@@ -1,7 +1,8 @@
 // Library tag search: read-only. Searches the tag index for books carrying
 // every given tag and pages through the results. Nothing here changes a file:
-// the plan box only writes out the command that plans a move or quarantine,
-// for the operator to run and review (python -m comic_automation.library.tag_bulk).
+// the plan box only writes out the command that plans a move or quarantine
+// (python -m comic_automation.library.tag_bulk) or a tag edit
+// (python -m comic_automation.library.tag_edit), for the operator to run.
 import { api } from "./api.js";
 import { h } from "./h.js";
 
@@ -120,11 +121,45 @@ export async function startLibrary({ announce } = {}) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  const EDITS = ["add", "remove", "rename"];
+
+  function writeEditCommand(action) {
+    const tag = $("library-plan-tag").value.trim();
+    const newTag = $("library-plan-new-tag").value.trim();
+    const field = $("library-plan-edit-field").value;
+    const command = $("library-plan-command");
+    if (!tag || (action === "rename" && !newTag)) {
+      command.textContent = action === "rename" ? "Enter the tag to rename and its new name." : `Enter the tag to ${action}.`;
+      return;
+    }
+    if ([...query.tags, tag, newTag].some((text) => text.includes('"'))) {
+      command.textContent = "A tag contains a double quote; plan this one by hand.";
+      return;
+    }
+    if ([tag, newTag].some((text) => /[,;]/.test(text))) {
+      command.textContent = "A tag can't contain a comma or semicolon: those separate tags.";
+      return;
+    }
+    const parts = ["python -m comic_automation.library.tag_edit plan", "--index", quote(settings.index),
+      ...query.tags.flatMap((t) => ["--tag", quote(t)]), "--match", query.match];
+    if (query.field) parts.push("--search-field", query.field);
+    if (query.root) parts.push("--root", quote(query.root));
+    parts.push(...(action === "rename" ? ["--rename", quote(tag), quote(newTag)] : [`--${action}`, quote(tag)]),
+      "--field", field, "--out", quote(`${settings.plans_dir}\\${action}-${slug([tag])}-${today()}.json`));
+    command.textContent = parts.join(" ");
+  }
+
   function writePlanCommand() {
     if (!query || !settings) return;
     const action = $("library-plan-action").value;
+    const edit = EDITS.includes(action);
     $("library-plan-quarantine-row").hidden = action !== "quarantine";
     $("library-plan-library-row").hidden = action !== "move";
+    $("library-plan-mirror-row").hidden = edit;
+    $("library-plan-tag-row").hidden = !edit;
+    $("library-plan-new-tag-row").hidden = action !== "rename";
+    $("library-plan-edit-field-row").hidden = !edit;
+    if (edit) { writeEditCommand(action); return; }
     const name = `${action}-${slug(query.tags)}-${today()}`;
     const destination = action === "quarantine"
       ? `${$("library-plan-quarantine").value.replace(/\\+$/, "")}\\tag-${slug(query.tags)}-${today()}`
@@ -144,9 +179,18 @@ export async function startLibrary({ announce } = {}) {
     $("library-plan-command").textContent = parts.join(" ");
   }
 
-  for (const id of ["library-plan-action", "library-plan-quarantine", "library-plan-library", "library-plan-mirror"]) {
+  for (const id of ["library-plan-action", "library-plan-quarantine", "library-plan-library", "library-plan-mirror",
+    "library-plan-tag", "library-plan-new-tag", "library-plan-edit-field"]) {
     $(id).addEventListener("input", writePlanCommand);
   }
+  // A remove or rename is nearly always of the tag just searched for.
+  $("library-plan-action").addEventListener("change", () => {
+    const action = $("library-plan-action").value;
+    if (query && ["remove", "rename"].includes(action) && !$("library-plan-tag").value.trim()) {
+      $("library-plan-tag").value = query.tags[0];
+      writePlanCommand();
+    }
+  });
 
   $("library-form").addEventListener("submit", (event) => {
     event.preventDefault();
