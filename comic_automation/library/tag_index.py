@@ -338,7 +338,7 @@ def search(
     try:
         total = db.execute(f"SELECT COUNT(*) FROM books b WHERE {where}", params).fetchone()[0]
         rows = db.execute(
-            f"""SELECT b.id, b.path, b.root, b.title, b.series, b.file_size, b.page_count,
+            f"""SELECT b.id, b.path, b.root, b.title, b.series, b.file_size, b.modified_time_ns, b.page_count,
                        b.tags, b.genre, b.status
                 FROM books b WHERE {where} ORDER BY b.path LIMIT ? OFFSET ?""",
             [*params, limit, offset],
