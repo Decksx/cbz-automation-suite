@@ -108,6 +108,47 @@ def test_a_clean_night_relinks_registers_and_marks_missing(night):
     assert Path(report["report_path"]).is_file() and notices == []
 
 
+def test_a_root_typed_with_forward_slashes_still_counts_its_books_for_the_cap(night):
+    """Without host path rules the count is 0, and the cap silently drops to its floor."""
+    config, library, notices = night
+    config.roots = (str(library).replace("\\", "/"),)
+    report = ns.run_night(config)
+    assert report["status"] == "ok", report
+    assert [s["current"] for s in report["steps"] if s["step"] == "dry-run"] == [3]
+
+
+def test_relative_paths_mean_the_same_files_to_the_night_and_its_commands(night, tmp_path, monkeypatch):
+    """The commands run from the repository; a relative path must not point somewhere else there."""
+    config, library, notices = night
+    monkeypatch.chdir(tmp_path)
+    config.database = Path(config.database.relative_to(tmp_path))
+    config.backup_dir, config.report_dir = Path("backups"), Path("reports")
+    config.roots = ("library",)
+    (library / "D.cbz").unlink()
+    report = ns.run_night(config)
+    assert report["status"] == "ok", report
+    assert _names(tmp_path / config.database) == ["A.cbz", "B.cbz"]  # D's deletion seen via the relative root
+    assert len(list((tmp_path / "backups").glob("nightly-*.db"))) == 1
+    assert Path(report["report_path"]).parent == tmp_path / "reports"
+
+
+def test_a_version_history_copy_is_never_a_relink_target(night):
+    """B's only copy is under .stversions, which the scanner never walks.
+
+    Re-linking to it would leave a current location no scan could retire,
+    so B is left unresolved and the scan marks it missing instead.
+    """
+    config, library, notices = night
+    config.exclusions = ()  # the built-in exclusions must apply anyway
+    (library / ".stversions").mkdir()
+    (library / "B.cbz").rename(library / ".stversions" / "B.cbz")
+    report = ns.run_night(config)
+    assert report["status"] == "ok", report
+    assert not any(".stversions" in p for p in _current(config.database))
+    assert "repair-apply" not in [s["step"] for s in report["steps"]]
+    assert _names(config.database) == ["A.cbz", "D.cbz"]
+
+
 def test_a_missing_root_skips_the_night_before_the_backup(night, tmp_path):
     config, library, notices = night
     config.roots = (str(library), str(tmp_path / "unplugged"))
