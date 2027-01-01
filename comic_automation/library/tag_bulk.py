@@ -11,9 +11,9 @@ Two steps, like the repository's other destructive tools:
 
 ``apply``
     Carries out one plan. Refuses unless ``--expect-digest`` and
-    ``--expect-count`` match the plan file and the operator attests that the
-    watcher and Camelia are stopped (``--attest-quiescent``). Every book is
-    re-checked just before it moves; one that changed is skipped, not moved.
+    ``--expect-count`` match the plan file. Stop the watcher and Camelia
+    first: they move books too. Every book is re-checked just before it
+    moves; one that changed is skipped, not moved.
     Each step is appended to ``<plan>.journal.jsonl`` and flushed to disk
     before the next one, so a rerun after a crash resumes and ``undo`` can
     put every moved book back.
@@ -160,7 +160,9 @@ def build_plan(
         except OSError:
             skipped.append({"source": str(source), "reason": "missing on disk (index is stale)"})
             continue
-        if info.st_size != book["file_size"]:
+        # Size alone misses a same-size retag, which would select a book for
+        # a tag it no longer has; the index's mtime catches it.
+        if (info.st_size, info.st_mtime_ns) != (book["file_size"], book["modified_time_ns"]):
             skipped.append({"source": str(source), "reason": "changed since it was indexed"})
             continue
         key = os.path.normcase(str(target))
@@ -268,7 +270,7 @@ class ApplySummary:
         return dict(self.__dict__)
 
 
-def _check_plan(plan_path: Path, expect_digest: str, expect_count: int, attest_quiescent: bool) -> dict:
+def _check_plan(plan_path: Path, expect_digest: str, expect_count: int) -> dict:
     plan = load_plan(plan_path)
     digest = plan_digest(plan)
     if digest != plan.get("digest"):
@@ -277,8 +279,6 @@ def _check_plan(plan_path: Path, expect_digest: str, expect_count: int, attest_q
         raise Refused(f"--expect-digest does not match this plan ({digest})")
     if expect_count != len(plan["entries"]):
         raise Refused(f"--expect-count does not match this plan ({len(plan['entries'])} books)")
-    if not attest_quiescent:
-        raise Refused("stop the watcher and Camelia first, then pass --attest-quiescent")
     return plan
 
 
@@ -301,10 +301,9 @@ def _finish_interrupted(source: Path, target: Path, size: int | None) -> bool:
     return True
 
 
-def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int,
-               attest_quiescent: bool) -> ApplySummary:
+def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) -> ApplySummary:
     plan_path = Path(plan_path)
-    plan = _check_plan(plan_path, expect_digest, expect_count, attest_quiescent)
+    plan = _check_plan(plan_path, expect_digest, expect_count)
     journal = Journal(journal_path(plan_path))
     steps: dict[int, set[str]] = {}
     for record in journal.records():
@@ -369,10 +368,8 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int,
     return summary
 
 
-def undo_plan(plan_path: str | Path, *, attest_quiescent: bool) -> dict:
+def undo_plan(plan_path: str | Path) -> dict:
     """Move back everything the journal records as moved, newest first."""
-    if not attest_quiescent:
-        raise Refused("stop the watcher and Camelia first, then pass --attest-quiescent")
     plan_path = Path(plan_path)
     load_plan(plan_path)
     journal = Journal(journal_path(plan_path))
@@ -418,16 +415,13 @@ def build_parser() -> argparse.ArgumentParser:
     mirror.add_argument("--no-mirror", action="store_true", help="no backup mirror holds these libraries")
     plan.add_argument("--out", required=True, help="plan file to write")
 
-    apply = sub.add_parser("apply", help="carry out a plan")
+    apply = sub.add_parser("apply", help="carry out a plan (stop the watcher and Camelia first)")
     apply.add_argument("--plan", required=True)
     apply.add_argument("--expect-digest", required=True)
     apply.add_argument("--expect-count", required=True, type=int)
-    apply.add_argument("--attest-quiescent", action="store_true",
-                       help="the watcher and Camelia are stopped")
 
     undo = sub.add_parser("undo", help="move back everything a plan's journal moved")
     undo.add_argument("--plan", required=True)
-    undo.add_argument("--attest-quiescent", action="store_true")
     return parser
 
 
@@ -444,15 +438,14 @@ def main(argv: list[str] | None = None) -> int:
             out.write_text(json.dumps(plan, indent=1, ensure_ascii=False), encoding="utf-8")
             print(json.dumps({"plan": str(out), "books": len(plan["entries"]), "bytes": plan["bytes"],
                               "skipped": len(plan["skipped"]), "digest": plan["digest"]}))
-            print(f'To apply: python -m comic_automation.library.tag_bulk apply --plan "{out}" '
-                  f'--expect-digest {plan["digest"]} --expect-count {len(plan["entries"])} --attest-quiescent',
+            print(f'To apply, stop the watcher and Camelia, then run: python -m comic_automation.library.tag_bulk '
+                  f'apply --plan "{out}" --expect-digest {plan["digest"]} --expect-count {len(plan["entries"])}',
                   file=sys.stderr)
         elif args.command == "apply":
-            summary = apply_plan(args.plan, expect_digest=args.expect_digest, expect_count=args.expect_count,
-                                 attest_quiescent=args.attest_quiescent)
+            summary = apply_plan(args.plan, expect_digest=args.expect_digest, expect_count=args.expect_count)
             print(json.dumps(summary.as_dict(), ensure_ascii=False))
         else:
-            print(json.dumps(undo_plan(args.plan, attest_quiescent=args.attest_quiescent)))
+            print(json.dumps(undo_plan(args.plan)))
     except (Refused, ValueError, FileNotFoundError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
