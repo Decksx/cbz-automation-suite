@@ -169,6 +169,41 @@ def test_camelia_running_skips_the_night(night):
     assert _current(config.database) == before
 
 
+def test_a_process_check_that_cannot_run_skips_the_night(night):
+    config, library, notices = night
+
+    def broken():
+        raise RuntimeError("process query exited 1")
+    config.busy_check = broken
+    (library / "D.cbz").unlink()
+    before = _current(config.database)
+    report = ns.run_night(config)
+    assert report["status"] == "skipped" and "process check failed" in report["reason"], report
+    assert not config.backup_dir.exists() and _current(config.database) == before
+
+
+class _Ran:
+    def __init__(self, returncode, stdout, stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def test_the_process_query_refuses_a_failed_or_empty_result(monkeypatch):
+    """A failed query must raise, never read as "nothing running"."""
+    for ran in (_Ran(1, "", "Access denied"), _Ran(0, ""), _Ran(0, "  \n")):
+        monkeypatch.setattr(ns.subprocess, "run", lambda *a, _r=ran, **k: _r)
+        with pytest.raises(RuntimeError):
+            ns._busy_processes(("camelia",))
+
+
+def test_the_process_query_reads_a_lone_process_and_a_list(monkeypatch):
+    lone = json.dumps({"ProcessId": 7, "CommandLine": "python camelia_app.py"})
+    monkeypatch.setattr(ns.subprocess, "run", lambda *a, **k: _Ran(0, lone))
+    assert ns._busy_processes(("camelia",)).startswith("7: ")
+    many = json.dumps([{"ProcessId": 1, "CommandLine": "explorer"}, {"ProcessId": 2, "CommandLine": None}])
+    monkeypatch.setattr(ns.subprocess, "run", lambda *a, **k: _Ran(0, many))
+    assert ns._busy_processes(("camelia",)) == ""
+
+
 def test_an_ambiguous_repair_skips_the_night_with_no_database_change(night):
     """Two byte-identical copies of a moved book: the plan can't choose, so nothing moves."""
     config, library, notices = night
