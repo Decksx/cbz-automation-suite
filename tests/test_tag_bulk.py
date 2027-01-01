@@ -3,8 +3,9 @@
 What these would catch:
 - planning changing any file, or planning books that are gone, changed or
   whose destination is taken;
-- apply running without the expected digest/count or the quiescence attestation,
-  or against a plan edited after it was made;
+- apply running without the expected digest/count, or against a plan edited
+  after it was made;
+- a same-size retag after indexing selecting a book for a tag it no longer has;
 - a book that changed after planning being moved anyway;
 - a cross-drive copy removing the original without a matching copy in place;
 - a crash between the journalled intent and the move leaving a book in two
@@ -65,7 +66,7 @@ def plan_file(library, tmp_path, **kwargs) -> tuple[Path, dict]:
 
 
 def run(path: Path, plan: dict):
-    return apply_plan(path, expect_digest=plan["digest"], expect_count=len(plan["entries"]), attest_quiescent=True)
+    return apply_plan(path, expect_digest=plan["digest"], expect_count=len(plan["entries"]))
 
 
 @pytest.fixture
@@ -98,11 +99,28 @@ def test_plan_reads_only_and_skips_stale_changed_and_taken(library, tmp_path):
     assert entry["mirror_target"] == str(library["quarantine"] / "_backup-mirror" / "Comix" / "A" / "1.cbz")
 
 
-def test_apply_refuses_without_matching_digest_count_or_attestation(library, tmp_path):
+def test_plan_skips_a_same_size_retag_since_indexing(library, tmp_path):
+    book = library["comix"] / "A" / "1.cbz"
+    size, mtime = book.stat().st_size, book.stat().st_mtime_ns
+    with zipfile.ZipFile(book) as archive:
+        page = archive.read("001.jpg")
+    with zipfile.ZipFile(book, "w") as archive:  # same-length tag, so the same archive size
+        archive.writestr("001.jpg", page)
+        archive.writestr("ComicInfo.xml", "<ComicInfo><Title>1</Title><Tags>Tan Coloured, Color</Tags></ComicInfo>")
+    os.utime(book, ns=(mtime + 5_000_000_000, mtime + 5_000_000_000))
+    assert book.stat().st_size == size
+
+    _, plan = plan_file(library, tmp_path)
+
+    assert str(book) not in [e["source"] for e in plan["entries"]]
+    assert {"source": str(book), "reason": "changed since it was indexed"} in plan["skipped"]
+
+
+def test_apply_refuses_without_matching_digest_or_count(library, tmp_path):
     path, plan = plan_file(library, tmp_path)
     before = tree(tmp_path / "X")
-    good = dict(expect_digest=plan["digest"], expect_count=len(plan["entries"]), attest_quiescent=True)
-    for bad in ({"expect_digest": "0" * 64}, {"expect_count": 99}, {"attest_quiescent": False}):
+    good = dict(expect_digest=plan["digest"], expect_count=len(plan["entries"]))
+    for bad in ({"expect_digest": "0" * 64}, {"expect_count": 99}):
         with pytest.raises(Refused):
             apply_plan(path, **{**good, **bad})
     edited = json.loads(path.read_text(encoding="utf-8"))
@@ -133,7 +151,7 @@ def test_quarantine_moves_books_and_backup_copies_then_undo_restores(library, tm
     again = run(path, plan)
     assert (again.moved, again.already_done) == (0, 4)
 
-    restored = undo_plan(path, attest_quiescent=True)
+    restored = undo_plan(path)
     assert restored == {"restored": 4, "mirror_restored": 3, "skipped": 0}
     assert tree(tmp_path / "X") == library_before and tree(library["mirror"]) == mirror_before
 
@@ -187,7 +205,7 @@ def test_move_renames_into_another_library_with_its_backup_copy(library, tmp_pat
     assert summary.moved == 3 and summary.mirror_moved == 2
     assert (library["manga"] / "A" / "1.cbz").exists() and not (library["comix"] / "A").joinpath("1.cbz").exists()
     assert (library["mirror"] / "Manga" / "A" / "1.cbz").exists()
-    undo_plan(path, attest_quiescent=True)
+    undo_plan(path)
     assert (library["comix"] / "A" / "1.cbz").exists() and (library["mirror"] / "Comix" / "A" / "1.cbz").exists()
 
 
