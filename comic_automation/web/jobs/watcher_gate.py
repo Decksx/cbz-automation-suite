@@ -1,7 +1,8 @@
 """Trusted fresh watcher-absence gates; no browser value or display DTO is authority.
 
 They serve the watcher's own start and a normal run of a library writer in
-ABSENCE_WRITERS (the tag push), which must not run beside the watcher.
+ABSENCE_WRITERS (the tag push and library maintenance), which must not run
+beside the watcher.
 
 Admission uses the server's shared observer. A runner owns a separate observer
 and retains its claim until that observer's actual cleanup settles. These gates
@@ -35,8 +36,8 @@ def binding_for(request, seal) -> WatcherStartBinding:
 
 # Library writers that must not run beside the watcher. A normal (not dry)
 # run takes the same fresh absence proof as the watcher's own start, bound to
-# the watch root read at admission. Maintenance keeps the legacy unknown.
-ABSENCE_WRITERS = frozenset({'tag_push'})
+# the watch root read at admission. A dry run never observes.
+ABSENCE_WRITERS = frozenset({'tag_push', 'maintenance'})
 
 
 def writer_binding(observer) -> WatcherStartBinding:
