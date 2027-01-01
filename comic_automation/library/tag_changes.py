@@ -15,7 +15,10 @@
 
     Changes are applied to each book's current tags, not the ones it had when
     the change was staged. A push that stops partway resumes its own plan on
-    the next push. If that plan file is gone, the push is closed as needing
+    the next push. The plan is written whole before any book changes, so a
+    push that stopped before it was published (no plan, no journal) touched
+    nothing, and its changes simply go back in the queue. If the plan went
+    missing after books were rewritten, the push is closed as needing
     attention and its changes are not applied again: some runs of changes
     aren't safe to repeat (remove B, then rename A to B, turns an intended B
     into nothing), and without the plan there's no telling which books it
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -301,6 +305,10 @@ def _finish(db, push_id: int, plan_path: Path, plan: dict, applied: dict) -> dic
     return {"push": push_id, "plan": str(plan_path), **summary}
 
 
+def _partial(plan_path: Path) -> Path:
+    return plan_path.with_name(plan_path.name + ".partial")
+
+
 def _plan_missing(db, push_id: int, plan_path: Path) -> dict:
     """Close a push whose plan is gone, without applying its changes again.
 
@@ -331,6 +339,15 @@ def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
             if dry_run:
                 return {"books": 0, "message": f"push {open_push['id']} stopped partway; a push resumes it"}
             plan_path = Path(open_push["plan"])
+            if not plan_path.exists() and not journal_path(plan_path).exists():
+                # Stopped before its plan was published: no book was touched.
+                with dal.transaction(db):
+                    db.execute("UPDATE change_books SET push_id=NULL WHERE push_id=?", (open_push["id"],))
+                    db.execute("UPDATE pushes SET finished_at=?, summary=? WHERE id=?",
+                               (_utc_now(), json.dumps({"abandoned": "stopped before its plan was written"}),
+                                open_push["id"]))
+                _partial(plan_path).unlink(missing_ok=True)
+                return push(changes, index, plans_dir, dry_run=dry_run, progress=progress)
             if not plan_path.exists():
                 return _plan_missing(db, open_push["id"], plan_path)
             plan = tag_edit.load_plan(plan_path)
@@ -352,9 +369,13 @@ def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
                 "UPDATE change_books SET push_id=? WHERE change_id=? AND path=? AND push_id IS NULL",
                 [(push_id, op["change_id"], book["path"]) for book in books for op in book["ops"]],
             )
-        # A crash before this file is written leaves a push with no plan: the next push flags it.
-        with open(plan_path, "x", encoding="utf-8") as handle:
+        # Published whole: a stop before the rename leaves no plan and no journal,
+        # which the next push recognises as a push that touched nothing.
+        with open(_partial(plan_path), "x", encoding="utf-8") as handle:
             handle.write(json.dumps(plan, indent=1, ensure_ascii=False))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.rename(_partial(plan_path), plan_path)
         applied = tag_edit.apply_plan(plan_path, expect_digest=plan["digest"],
                                       expect_count=len(plan["entries"]), progress=progress)
         return _finish(db, push_id, plan_path, plan, applied)
