@@ -94,10 +94,14 @@ def test_a_writing_run_needs_strict_confirmation(store, registry, library):
                "expect_seal_digest": p.seal_digest, "confirm_normal_run": False}
     assert code(lambda: store.admit(request)) == "CONFIRMATION_REQUIRED" and rows(store) == 0
     request["confirm_normal_run"] = True
-    assert store.admit(request)["readonly"] == 0
+    # Confirmed, it moves on to fresh watcher absence, which this store can't observe
+    # (admission with a stopped watcher is in test_web_watcher_start_gates).
+    assert code(lambda: store.admit(request)) == "WATCHER_RUNNING:observation_unavailable" and rows(store) == 0
 
 
-def test_with_the_watcher_unknown_a_confirmed_writing_run_is_still_refused(tmp_path, registry, library):
+def test_without_a_watcher_observer_a_confirmed_writing_run_is_still_refused(tmp_path, registry, library):
+    # A real maintenance run needs fresh watcher absence (test_web_watcher_start_gates).
+    # The legacy unknown observation no longer decides it, and never grants it.
     state = sd.open_state_dir(private_dir(tmp_path / "state2"), environ={})
     try:
         s = JobStore(state, verifier=registry.verify_admission, watcher_observation=watcher_unknown,
@@ -106,7 +110,7 @@ def test_with_the_watcher_unknown_a_confirmed_writing_run_is_still_refused(tmp_p
         assert code(lambda: s.admit({"tool": "maintenance",
                                      "params": {"root": str(library / "Series"), "dry_run": False},
                                      "expect_seal_digest": p.seal_digest, "confirm_normal_run": True})) \
-            == "JOB_ACTIVE_OR_WATCHER_UNKNOWN"
+            == "WATCHER_RUNNING:observation_unavailable"
         dry = preview(registry, library)
         assert s.admit({"tool": "maintenance", "params": {"root": str(library / "Series")},
                         "expect_seal_digest": dry.seal_digest, "confirm_normal_run": False})["readonly"] == 1
