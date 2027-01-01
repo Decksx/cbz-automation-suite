@@ -12,10 +12,16 @@ What these would catch:
 """
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
-from comic_automation.library.tag_index import update_index
+import pytest
+
+from comic_automation.library.tag_index import index_status, update_index
+from comic_automation.web import library_routes
 from comic_automation.web.app import ConsoleApp
 from comic_automation.web.config import load_console_config
 from comic_automation.web.security import SecretStore
@@ -147,6 +153,23 @@ def test_staging_refuses_a_bad_change(tmp_path):
     assert call(app, "GET", "/api/library/changes", headers=auth).json["pending"] == []
     assert call(app, "GET", "/api/library/changes/1/cancel", headers=auth).status == 405
     assert call(app, "POST", "/api/library/changes", body={"operation": "remove", "tag": "Color"}).status in (401, 403)
+
+
+@pytest.mark.skipif(not (shutil.which("pwsh") or shutil.which("powershell")), reason="needs PowerShell")
+def test_the_index_command_works_pasted_into_a_new_window_anywhere(tmp_path):
+    # David pasted the card's command into a new PowerShell window in his home
+    # folder: a bare "python -m" found Miniconda's Python and no comic_automation.
+    comix = tmp_path / "Comix"
+    _book(comix / "a.cbz", "Color")
+    app = _app(tmp_path, [comix])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", library_routes.build_command(app)],
+                            cwd=elsewhere, env=env, capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert index_status(library_routes.index_path(app))["books"] == 1
 
 
 def test_missing_index_is_reported_not_created(tmp_path):

@@ -31,9 +31,11 @@ move/quarantine plan) re-checks every file itself.
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from comic_automation.library import tag_changes, tag_index
 from comic_automation.library.tag_bulk import Refused
+from comic_automation.web.config import REPO_ROOT
 
 INDEX_RELATIVE = Path("library") / "tag_index.sqlite3"
 CHANGES_RELATIVE = Path("library") / tag_changes.CHANGES_NAME
@@ -47,19 +49,30 @@ def index_path(app) -> Path:
     return Path(app.config.config_path).parent / INDEX_RELATIVE
 
 
+def run_prefix(app) -> str:
+    """PowerShell that runs a module the way the console does, from any folder.
+
+    A bare ``python -m`` found another Python (or none) and missed the package
+    outside the repo, so the card's commands failed when pasted into a new window.
+    """
+    python = app.config.python_executable or str(Path(sys.executable).with_name("python.exe"))
+    return f'Set-Location "{REPO_ROOT}"; & "{python}" -m'
+
+
 def build_command(app) -> str:
     """The command that builds or refreshes the index for the configured libraries."""
     # Only roots that exist: console.toml can still name a library that moved,
     # and the update refuses a missing root rather than indexing nothing.
     roots = " ".join(f'--root "{root}"' for root in app.config.paths.get("library", ())
                      if Path(root).is_dir())
-    return (f'python -m comic_automation.library.tag_index --database "{index_path(app)}" '
+    return (f'{run_prefix(app)} comic_automation.library.tag_index --database "{index_path(app)}" '
             f"update {roots}").strip()
 
 
 def plan_settings(app) -> dict:
     """What the card needs to write a plan command: never used to run one."""
     return {
+        "run_prefix": run_prefix(app),
         "index": str(index_path(app)),
         "plans_dir": str(index_path(app).parent / "plans"),
         "quarantine_roots": list(app.config.paths.get("quarantine", ())),
