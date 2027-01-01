@@ -185,7 +185,13 @@ export async function startLibrary({ announce, openJob } = {}) {
     $(id).addEventListener("input", writePlanCommand);
   }
   // ------------------------------------------------------ staged changes
-  let pollTimer = null, pollsLeft = 0, pushBefore = 0;
+  let pollTimer = null, pollsLeft = 0, pushBefore = 0, pushInFlight = false;
+  let lastChanges = { pending: [], pushes: [] };
+
+  // Push is off while its own requests are out, and when nothing is staged.
+  function setPushButton() {
+    $("library-push").disabled = pushInFlight || !lastChanges.pending.length;
+  }
 
   function describePush(push) {
     const s = push.summary;
@@ -208,7 +214,8 @@ export async function startLibrary({ announce, openJob } = {}) {
       const count = change.books === 1 ? "1 book" : `${change.books.toLocaleString()} books`;
       return h("li", {}, `${change.description}: ${count} `, cancel);
     }));
-    $("library-push").disabled = !data.pending.length;
+    lastChanges = data;
+    setPushButton();
     $("library-last-push").textContent = data.pushes.length ? describePush(data.pushes[0]) : "";
     $("library-changes").hidden = !data.pending.length && !data.pushes.length;
     return data;
@@ -272,7 +279,9 @@ export async function startLibrary({ announce, openJob } = {}) {
     const say = (text) => { $("library-push-status").textContent = text; };
     const tool = "/api/tools/tag_push";
     const params = { dry_run: false };
-    $("library-push").disabled = true;
+    if (pushInFlight) return;
+    pushInFlight = true;
+    setPushButton();
     say("Starting the push…");
     try {
       const before = await loadChanges();
@@ -290,7 +299,9 @@ export async function startLibrary({ announce, openJob } = {}) {
       say(err.status === undefined || err.status >= 500
         ? "The console didn't confirm the push, so it may or may not have started. Check Jobs before pushing again."
         : `The push wasn't started: ${err.message}`);
-      $("library-push").disabled = false;
+    } finally {
+      pushInFlight = false;
+      setPushButton();
     }
   }
 
