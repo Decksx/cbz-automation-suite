@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import zipfile
 from pathlib import Path
 
@@ -379,7 +380,111 @@ def test_a_crash_after_the_swap_is_recorded_not_redone(library, tmp_path):
     assert book.stat().st_mtime_ns == stamp  # recorded, not rewritten
 
 
+def test_resuming_after_a_stop_in_the_index_refresh_repairs_the_index(library, tmp_path, monkeypatch):
+    path, plan = plan_file(library, tmp_path, None, operation="rename", tag="Bigeyes", new_tag="Big Eyes")
+    real = tag_edit._refresh_index
+
+    def stopped(*args):
+        raise KeyboardInterrupt  # the run ends before the index is updated
+
+    monkeypatch.setattr(tag_edit, "_refresh_index", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        run(path, plan)
+    monkeypatch.setattr(tag_edit, "_refresh_index", real)
+    assert search(library["index"], ["big eyes"])["total"] == 1  # 1.cbz only: 3.cbz is stale until the rerun
+
+    again = run(path, plan)
+
+    assert (again["already_done"], again["index"]) == (1, "updated 1 books")
+    assert search(library["index"], ["big eyes"])["total"] == 2
+
+    monkeypatch.setattr(tag_edit, "_refresh_index", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        undo_plan(path)
+    monkeypatch.setattr(tag_edit, "_refresh_index", real)
+    counts = undo_plan(path)
+    assert (counts["already_restored"], counts["index"]) == (1, "updated 1 books")
+    assert search(library["index"], ["bigeyes"])["total"] == 1
+
+
+def test_page_headers_keep_their_extra_fields(tmp_path):
+    book = tmp_path / "extras.cbz"
+    stamp = struct.pack("<HHBI", 0x5455, 5, 1, 1_600_000_000)  # extended timestamp
+    with zipfile.ZipFile(book, "w") as archive:
+        page = zipfile.ZipInfo("001.jpg", date_time=(2020, 1, 2, 3, 4, 6))
+        page.extra = stamp
+        archive.writestr(page, os.urandom(2000))
+        # Some writers give every entry a ZIP64 record, large or not.
+        zip64 = zipfile.ZipInfo("002.jpg", date_time=(2020, 1, 2, 3, 4, 8))
+        zip64.extra = stamp + struct.pack("<HHQQ", 0x0001, 16, 2000, 2000)
+        zip64.compress_type = zipfile.ZIP_STORED
+        archive.writestr(zip64, os.urandom(2000))
+        archive.writestr("ComicInfo.xml", comicinfo("x", "Color"))
+
+    def headers(path):
+        with zipfile.ZipFile(path) as archive:
+            return [(i.filename, i.date_time, i.external_attr, tag_edit._portable_extra(i.extra), i.CRC)
+                    for i in archive.infolist() if i.filename != "ComicInfo.xml"]
+
+    before = headers(book)
+    assert all(h[3] == stamp for h in before)
+    with zipfile.ZipFile(book) as archive:
+        assert struct.pack("<HH", 0x0001, 16) in archive.getinfo("002.jpg").extra
+
+    tag_edit.rewrite_book(book, "ComicInfo.xml", comicinfo("x", "Color, Sepia"))
+
+    assert headers(book) == before
+    with zipfile.ZipFile(book) as archive:
+        assert archive.testzip() is None
+        pages = [i for i in archive.infolist() if i.filename != "ComicInfo.xml"]
+    # Python's reader skips local-header extras, so read them directly: the
+    # timestamp is there, and no stale ZIP64 record (these pages are small).
+    with open(book, "rb") as handle:
+        for info in pages:
+            handle.seek(info.header_offset)
+            *_, name_length, extra_length = struct.unpack("<4s5H3I2H", handle.read(30))
+            handle.seek(name_length, 1)
+            extra = handle.read(extra_length)
+            assert extra == stamp, (info.filename, extra.hex())
+
+
 # --------------------------------------------------------------------- undo
+def test_undo_restores_a_book_swapped_before_its_edited_line(library, tmp_path):
+    infos = {key: read_info(library[key]) for key in "abc"}
+    path, plan = plan_file(library, tmp_path, None, operation="remove", tag="Color")
+    run(path, plan)
+    journal = journal_path(path)
+    lines = journal.read_text(encoding="utf-8").splitlines()
+    last_edit = max(i for i, line in enumerate(lines) if json.loads(line)["step"] == "edited")
+    journal.write_text("\n".join(lines[:last_edit]) + "\n", encoding="utf-8")  # the crash case
+
+    counts = undo_plan(path)
+
+    assert (counts["restored"], counts["skipped"]) == (3, 0)
+    assert all(read_info(library[key]) == infos[key] for key in "abc")
+
+
+def test_undo_leaves_a_book_apply_never_replaced(library, tmp_path, monkeypatch):
+    infos = {key: read_info(library[key]) for key in "abc"}
+    path, plan = plan_file(library, tmp_path, None, operation="remove", tag="Color")
+    real_replace, calls = os.replace, []
+
+    def fail_second(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(tag_edit.os, "replace", fail_second)
+    run(path, plan)
+    monkeypatch.setattr(tag_edit.os, "replace", real_replace)
+
+    counts = undo_plan(path)
+
+    assert (counts["restored"], counts["skipped"]) == (2, 0)
+    assert all(read_info(library[key]) == infos[key] for key in "abc")
+
+
 def test_undo_restores_the_original_comicinfo_exactly(library, tmp_path):
     infos = {key: read_info(library[key]) for key in "abc"}
     pages = {key: entries(library[key]) for key in "abc"}
