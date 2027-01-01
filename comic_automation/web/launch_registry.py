@@ -57,7 +57,7 @@ from .path_policy import PathRefused, check_paths
 from .tool_schema import SCHEMA_DIR, SchemaError, Tool, _reject_duplicate_keys, load_registry, validate_tool
 
 # Tools with a reviewed launch path. Adding one needs its own schema and parity tests.
-SUPPORTED_TOOLS = frozenset({"maintenance"})
+SUPPORTED_TOOLS = frozenset({"maintenance", "tag_push"})
 OUTCOME_ID = "exit-code-v1"
 PREFIX = ("-X", "utf8")
 # Copied from the console's own environment when present; nothing else is.
