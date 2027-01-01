@@ -167,6 +167,39 @@ def test_stage_cancel_and_push_from_the_card(library_console, browser):  # noqa:
     assert len(sent[0]["seal_digest"]) == 64
 
 
+def test_push_stays_off_while_its_requests_are_out(library_console, browser):  # noqa: F811
+    # Codex on #337: the list reload inside a push turned Push back on while
+    # its preview was still out, so a second click could start a second push.
+    page = browser.new_context().new_page()
+    page.goto(_login_url(library_console))
+    expect = sync_api.expect
+    page.fill("#library-tags", "color")
+    page.click("#library-search")
+    expect(page.locator("#library-count")).to_have_text("106 books match. Showing 1-100.")
+    page.select_option("#library-plan-action", "add")
+    page.fill("#library-plan-tag", "Full Color")
+    page.click("#library-stage")
+    expect(page.locator("#library-push")).to_be_enabled()
+
+    held = []
+    page.route("**/api/tools/tag_push/preview", lambda route: held.append(route))
+    sent = _record_runs(page, "/api/tools/tag_push/runs", {"job_id": "01TESTPUSH"})
+    with page.expect_response("**/api/library/changes"):
+        page.click("#library-push")
+    for _ in range(50):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the preview never went out"
+    expect(page.locator("#library-push")).to_be_disabled()  # the list has reloaded; the preview is out
+
+    held[0].continue_()
+    expect(page.locator("#library-push-status")).to_have_text("Push started as job 01TESTPUSH. It's open in Jobs.")
+    assert len(sent) == 1
+    # Answered, so Push is back (the job store refuses a second push while one runs).
+    expect(page.locator("#library-push")).to_be_enabled()
+
+
 def test_the_last_push_says_when_it_needs_attention(library_console, browser):  # noqa: F811
     page = browser.new_context().new_page()
     replies = iter([
