@@ -9,6 +9,8 @@ What these would catch:
 - a push that stops partway starting over instead of resuming its plan, or a
   push whose plan went missing being replayed (not every run of changes is
   safe to repeat) instead of flagged;
+- a push stopped while writing its plan wedging the queue, instead of its
+  changes going back in the queue untouched;
 - a change staged while a push runs being swept into that push;
 - cancel dropping a change a push has started on;
 - undo not restoring every book, or leaving the changes marked pushed, or
@@ -203,6 +205,22 @@ def test_a_push_whose_plan_went_missing_is_flagged_not_replayed(lib, monkeypatch
     assert {r[0] for r in db.execute("SELECT status FROM changes")} == {"attention"}
     db.close()
     assert do_push(lib)["message"] == "nothing is pending"
+
+
+def test_a_push_stopped_while_writing_its_plan_goes_back_in_the_queue(lib, monkeypatch):
+    stage(lib["changes"], lib["index"], operation="remove", tag="Color")
+    monkeypatch.setattr(tag_changes.os, "rename", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        do_push(lib)  # the plan was written but never published
+    monkeypatch.undo()
+    assert [p.name.endswith(".partial") for p in lib["plans"].iterdir()] == [True]
+    assert tags_of(lib["a"]) == "Color, Bigeyes"
+
+    result = do_push(lib)
+
+    assert result["edited"] == 2 and tags_of(lib["a"]) == "Bigeyes"
+    assert history(lib["changes"])[1]["summary"]["abandoned"] == "stopped before its plan was written"
+    assert not list(lib["plans"].glob("*.partial"))
 
 
 def test_a_change_staged_during_a_push_waits_for_the_next(lib, monkeypatch):
