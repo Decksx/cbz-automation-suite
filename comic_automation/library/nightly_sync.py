@@ -49,15 +49,18 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import os
 import sqlite3
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
 from ..database.connection import database_connection
 from ..database.read_guards import read_consistent_snapshot
+from .discovery import normalize_library_path
+from .exclusions import normalize_excluded_directories
 from .relocation_repair import apply_repairs, find_broken_locations, index_roots, path_owners, plan_repairs
 
 DEFAULT_ROOTS = (
@@ -114,8 +117,24 @@ def missing_cap(current: int, config: Config) -> int:
     return max(config.cap_minimum, int(current * config.cap_fraction + 0.5))
 
 
+def _absolute(config: Config) -> Config:
+    """The same config with every path made absolute before anything uses it.
+
+    The CLIs run with the repository as their working directory, so a
+    relative path would name a different file in the child than here (a
+    backup report written under the repository, then looked for under the
+    caller's directory). Roots get the scanner's own normalisation, because
+    the stored locations they're compared against came from it.
+    """
+    return replace(config, database=Path(os.path.abspath(config.database)),
+                   backup_dir=Path(os.path.abspath(config.backup_dir)),
+                   report_dir=Path(os.path.abspath(config.report_dir)),
+                   roots=tuple(str(normalize_library_path(root)) for root in config.roots))
+
+
 def run_night(config: Config) -> dict:
     """Run one night and return its report. Never raises for a bad night."""
+    config = _absolute(config)
     stamp = config.now().strftime("%Y%m%d-%H%M%S")
     work = config.report_dir / f"nightly-{stamp}"
     work.mkdir(parents=True, exist_ok=False)
@@ -204,7 +223,11 @@ def _repair(config: Config, report: dict, work: Path) -> None:
         broken = find_broken_locations(connection)
         owners = path_owners(connection)
         missing = [b for b in broken if b.state == "missing"]
-        by_size = index_roots([Path(r) for r in config.roots], list(config.exclusions)) if missing else {}
+        # The scanner's built-in exclusions (.stversions and the like) too:
+        # a version-history copy hashes like the live book, and re-linking
+        # to it would point a current location somewhere no scan looks.
+        exclusions = normalize_excluded_directories(config.exclusions)
+        by_size = index_roots([Path(r) for r in config.roots], exclusions) if missing else {}
         plan = plan_repairs(broken, by_size, owners=owners)
         count, ambiguous, digest = len(plan.repairs), len(plan.ambiguous), plan.digest()
         (work / "repair-plan.json").write_text(json.dumps({
@@ -235,11 +258,13 @@ def _scan_args(config: Config, root: str, out: Path) -> list[str]:
 
 def _current_by_root(config: Config) -> dict[str, int]:
     """Current locations under each root, from one WAL-aware read."""
+    # Host path rules on both sides (case and separators on Windows), so a
+    # root typed as X:/Comix still counts X:\Comix\A.cbz.
     def read(connection: sqlite3.Connection) -> dict[str, int]:
-        paths = [p.lower() for (p,) in connection.execute(
+        paths = [os.path.normcase(p) for (p,) in connection.execute(
             "SELECT path FROM file_locations WHERE is_current = 1")]
-        return {root: sum(1 for p in paths if p.startswith(root.lower().rstrip("\\") + "\\"))
-                for root in config.roots}
+        prefixes = {root: os.path.join(os.path.normcase(root), "") for root in config.roots}
+        return {root: sum(1 for p in paths if p.startswith(prefix)) for root, prefix in prefixes.items()}
     return read_consistent_snapshot(config.database, read, context="nightly caps").result
 
 
