@@ -139,14 +139,32 @@
           </div>
         </section>
         <section id="library-plan" aria-labelledby="library-plan-heading" hidden>
-          <h3 id="library-plan-heading">Plan a move or quarantine of every match</h3>
-          <p class="hint">Nothing moves from this page. Run the command below to write a plan; it only reads the
+          <h3 id="library-plan-heading">Plan a change to every match</h3>
+          <p class="hint">Nothing changes from this page. Run the command below to write a plan; it only reads the
             library. The plan lists every book and prints the apply command, which needs the watcher and Camelia stopped.</p>
           <div class="field">
             <label for="library-plan-action">Action</label>
             <select id="library-plan-action">
               <option value="quarantine">Quarantine (move off the library for 30 days)</option>
               <option value="move">Move to another library</option>
+              <option value="add">Add a tag</option>
+              <option value="remove">Remove a tag</option>
+              <option value="rename">Rename a tag</option>
+            </select>
+          </div>
+          <div id="library-plan-tag-row" class="field" hidden>
+            <label for="library-plan-tag">Tag</label>
+            <input id="library-plan-tag" type="text" autocomplete="off">
+          </div>
+          <div id="library-plan-new-tag-row" class="field" hidden>
+            <label for="library-plan-new-tag">Rename to</label>
+            <input id="library-plan-new-tag" type="text" autocomplete="off">
+          </div>
+          <div id="library-plan-edit-field-row" class="field" hidden>
+            <label for="library-plan-edit-field">In the ComicInfo field</label>
+            <select id="library-plan-edit-field">
+              <option value="tags">Tags</option>
+              <option value="genre">Genre</option>
             </select>
           </div>
           <div id="library-plan-quarantine-row" class="field">
@@ -157,7 +175,7 @@
             <label for="library-plan-library">Move into library</label>
             <select id="library-plan-library"></select>
           </div>
-          <div class="field">
+          <div id="library-plan-mirror-row" class="field">
             <label for="library-plan-mirror">Backup mirror whose copies go too (leave empty if none)</label>
             <input id="library-plan-mirror" type="text" value="F:\comics-backup" autocomplete="off">
           </div>
