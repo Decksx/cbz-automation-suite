@@ -33,11 +33,14 @@ def library_console(tmp_path):
     for n in range(105):
         _book(comix / f"Series {n:03}.cbz", "Color, Other: AI Generated" if n % 2 else "Color")
     _book(comix / "!markup.cbz", "Color", series="<b>bold</b>")
-    state = private_dir(tmp_path / "web-console", f"[paths]\nlibrary = ['{comix}']\n")
+    quarantine = tmp_path / "Quarantine"
+    quarantine.mkdir()
+    state = private_dir(tmp_path / "web-console",
+                        f"[paths]\nlibrary = ['{comix}']\nquarantine = ['{quarantine}']\n")
     update_index(state / "library" / "tag_index.sqlite3", [comix])
     proc = _start(state)
     try:
-        yield _wait_for_session(state, proc)
+        yield {**_wait_for_session(state, proc), "comix": str(comix), "quarantine": str(quarantine)}
     finally:
         _reap(proc)
 
@@ -60,6 +63,16 @@ def test_search_shows_counts_pages_and_plain_text_names(library_console, browser
     page.click("#library-next")
     expect(page.locator("#library-count")).to_have_text("106 books match. Showing 101-106.")
     expect(page.locator("#library-next")).to_be_disabled()
+
+    # The plan box writes the exact command for this search, nothing more.
+    command = page.locator("#library-plan-command")
+    expect(command).to_contain_text('--tag "color" --match exact --action quarantine --destination '
+                                    f'"{library_console["quarantine"]}\\tag-color-')
+    expect(command).to_contain_text('--mirror-root "F:\\comics-backup"')
+    page.fill("#library-plan-mirror", "")
+    expect(command).to_contain_text("--no-mirror")
+    page.select_option("#library-plan-action", "move")
+    expect(command).to_contain_text(f'--action move --destination "{library_console["comix"]}"')
 
     page.select_option("#library-match", "contains")
     page.fill("#library-tags", "ai generated")

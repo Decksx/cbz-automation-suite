@@ -1,6 +1,7 @@
 // Library tag search: read-only. Searches the tag index for books carrying
-// every given tag and pages through the results. Nothing here changes a file;
-// moving or quarantining the matches is a separate, planned step.
+// every given tag and pages through the results. Nothing here changes a file:
+// the plan box only writes out the command that plans a move or quarantine,
+// for the operator to run and review (python -m comic_automation.library.tag_bulk).
 import { api } from "./api.js";
 import { h } from "./h.js";
 
@@ -8,7 +9,7 @@ const PAGE = 100;
 
 export async function startLibrary({ announce } = {}) {
   const $ = (id) => document.getElementById(id);
-  let offset = 0, total = 0, query = null, searchAbort = null, suggestAbort = null;
+  let offset = 0, total = 0, query = null, searchAbort = null, suggestAbort = null, settings = null;
 
   function notice(text) {
     $("library-notice").textContent = text;
@@ -23,6 +24,8 @@ export async function startLibrary({ announce } = {}) {
   async function loadStatus() {
     try {
       const status = await api("GET", "/api/library/index");
+      settings = status;
+      fillPlanChoices();
       const scan = status.last_scan;
       $("library-status").textContent = scan
         ? `${status.books.toLocaleString()} books indexed. Last scan finished ${scan.finished_at} (UTC); `
@@ -88,6 +91,8 @@ export async function startLibrary({ announce } = {}) {
       const first = result.books.length ? offset + 1 : 0;
       $("library-count").textContent = `${total.toLocaleString()} books match. Showing ${first}-${offset + result.books.length}.`;
       $("library-results").hidden = false;
+      $("library-plan").hidden = total === 0;
+      writePlanCommand();
       $("library-prev").disabled = offset === 0;
       $("library-next").disabled = offset + PAGE >= total;
       announce?.(`${total} books match`);
@@ -97,6 +102,50 @@ export async function startLibrary({ announce } = {}) {
     } finally {
       $("library").setAttribute("aria-busy", "false");
     }
+  }
+
+  function fillPlanChoices() {
+    const option = (root) => h("option", { value: root }, root);
+    $("library-plan-quarantine").replaceChildren(...settings.quarantine_roots.map(option));
+    // New comic quarantines go on F: (hive #6872): preselect an F: root if configured.
+    const onF = settings.quarantine_roots.find((root) => /^f:/i.test(root));
+    if (onF) $("library-plan-quarantine").value = onF;
+    $("library-plan-library").replaceChildren(...settings.library_roots.map(option));
+  }
+
+  const quote = (text) => `"${text}"`;
+  const slug = (tags) => tags.join("-").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "tags";
+  function today() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function writePlanCommand() {
+    if (!query || !settings) return;
+    const action = $("library-plan-action").value;
+    $("library-plan-quarantine-row").hidden = action !== "quarantine";
+    $("library-plan-library-row").hidden = action !== "move";
+    const name = `${action}-${slug(query.tags)}-${today()}`;
+    const destination = action === "quarantine"
+      ? `${$("library-plan-quarantine").value.replace(/\\+$/, "")}\\tag-${slug(query.tags)}-${today()}`
+      : $("library-plan-library").value;
+    const mirror = $("library-plan-mirror").value.trim();
+    if ([...query.tags, destination, mirror].some((text) => text.includes('"'))) {
+      $("library-plan-command").textContent = "A tag or path contains a double quote; plan this one by hand.";
+      return;
+    }
+    const parts = ["python -m comic_automation.library.tag_bulk plan", "--index", quote(settings.index),
+      ...query.tags.flatMap((tag) => ["--tag", quote(tag)]), "--match", query.match];
+    if (query.field) parts.push("--field", query.field);
+    if (query.root) parts.push("--root", quote(query.root));
+    parts.push("--action", action, "--destination", quote(destination),
+      ...(mirror ? ["--mirror-root", quote(mirror)] : ["--no-mirror"]),
+      "--out", quote(`${settings.plans_dir}\\${name}.json`));
+    $("library-plan-command").textContent = parts.join(" ");
+  }
+
+  for (const id of ["library-plan-action", "library-plan-quarantine", "library-plan-library", "library-plan-mirror"]) {
+    $(id).addEventListener("input", writePlanCommand);
   }
 
   $("library-form").addEventListener("submit", (event) => {

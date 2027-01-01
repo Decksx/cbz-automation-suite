@@ -46,6 +46,16 @@ def build_command(app) -> str:
             f"update {roots}").strip()
 
 
+def plan_settings(app) -> dict:
+    """What the card needs to write a plan command: never used to run one."""
+    return {
+        "index": str(index_path(app)),
+        "plans_dir": str(index_path(app).parent / "plans"),
+        "quarantine_roots": list(app.config.paths.get("quarantine", ())),
+        "library_roots": list(app.config.paths.get("library", ())),
+    }
+
+
 def _int(req, name: str, default: int, low: int, high: int) -> int:
     raw = req.query.get(name, [str(default)])[-1]
     try:
@@ -75,7 +85,7 @@ def dispatch(app, req):
     try:
         if req.path == "/api/library/index":
             status = tag_index.index_status(database)
-            return json_response({**status, "command": build_command(app)})
+            return json_response({**status, "command": build_command(app), **plan_settings(app)})
         if req.path == "/api/library/tags":
             prefix = req.query.get("prefix", [""])[-1][:MAX_TAG_LENGTH]
             limit = _int(req, "limit", 30, 1, 100)
