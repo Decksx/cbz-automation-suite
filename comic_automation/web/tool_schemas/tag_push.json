@@ -1,0 +1,30 @@
+{
+  "id": "tag_push",
+  "label": "Push Staged Tag Changes",
+  "description": "Rewrite every book that has staged tag changes, once each, with all its changes. Stage changes from the Library tags card.",
+  "domain": "library",
+  "module": "comic_automation.library.tag_changes",
+  "subcommand": "push",
+  "parser": "comic_automation.library.tag_changes:build_parser",
+  "kind": "task",
+  "effects": "writes_files",
+  "dry_run": {"param": "dry_run", "default": true},
+  "stop": {
+    "mode": "none",
+    "read_only_runs": "terminate_job",
+    "gate": "M4-maintenance-interrupt",
+    "reason": "A push can't be stopped once it starts. If it's interrupted anyway, the next push resumes it."
+  },
+  "exit_codes": {"0": "done", "2": "refused"},
+  "params": [
+    {"key": "changes", "type": "fixed", "source": "library.tag_changes", "label": "Staged tag changes",
+     "emit": {"style": "option", "flag": "--changes"}},
+    {"key": "index", "type": "fixed", "source": "library.tag_index", "label": "Tag index",
+     "emit": {"style": "option", "flag": "--index"}},
+    {"key": "plans_dir", "type": "fixed", "source": "library.plans_dir", "label": "Plans folder",
+     "emit": {"style": "option", "flag": "--plans-dir"}},
+    {"key": "dry_run", "type": "bool", "default": true, "label": "Dry run",
+     "help": "Report what would change and write nothing.",
+     "emit": {"style": "flag", "flag": "--dry-run"}}
+  ]
+}

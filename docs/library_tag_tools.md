@@ -185,6 +185,17 @@ python -m comic_automation.library.tag_edit undo --plan PLAN.json
 When you're making several tag changes, stage them first and push them in
 one go. Each book is then rewritten once, however many changes name it.
 
+**From the console:** search on the Library tags card, choose Add, Remove or
+Rename under "Plan a change to every match", then click **Stage this
+change**. Staged changes are listed under "Staged tag changes", each with
+its book count and a Cancel button. **Push staged changes** starts the push
+as a console job ("Push Staged Tag Changes"), which opens in the Jobs card.
+The console refuses the push while the watcher is running or its state can't
+be confirmed. The same tool is in the Tools card, where its Dry run box
+(ticked to start) reports what a push would change.
+
+From a terminal:
+
 ```
 python -m comic_automation.library.tag_changes stage --changes CHANGES --index DB [--tag T ...] [--match contains]
     [--search-field tags|genre] [--root R] (--add TAG | --remove TAG | --rename OLD NEW) [--field tags|genre]
@@ -207,7 +218,9 @@ python -m comic_automation.library.tag_changes undo --changes CHANGES --push N
 - Changes are applied to each book's current tags, so a book that changed
   after staging still gets them.
 - **A push that stops partway** resumes on the next push. A change can't be
-  cancelled while a push is working on it. If the push's plan file has gone
+  cancelled while a push is working on it. A push that stopped before its
+  plan was written touched no book, so its changes go back in the queue and
+  are pushed again. If the push's plan file has gone
   missing, the push is marked as needing attention and its changes aren't
   applied again, because some runs of changes aren't safe to repeat (remove
   B, then rename A to B). Check those books and stage the changes again.
@@ -222,7 +235,8 @@ python -m comic_automation.library.tag_changes undo --changes CHANGES --push N
 
 ## Not covered yet
 
-- Applying a plan from the browser. The console stays read-only for library
-  writes until the watcher state can be confirmed (M6).
-- The library writer gate. No writer takes it yet, so stopping the watcher
-  and Camelia before an apply or undo is up to you.
+- Applying a move, quarantine or single tag-edit plan from the browser.
+  Those still run from a terminal; staged tag changes push from the console.
+- Undoing a push from the console. Use `tag_changes undo` from a terminal.
+- The library writer gate. No writer takes it yet, so stopping Camelia
+  before an apply, push or undo is up to you.

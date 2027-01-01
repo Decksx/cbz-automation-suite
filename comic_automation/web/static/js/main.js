@@ -49,7 +49,7 @@ async function start() {
     let jobs = null;
     startWatcher({ announce, openJob: (id) => jobs?.openJob?.(id) });
     // Not awaited either: a missing or slow tag index stays on its own card.
-    startLibrary({ announce });
+    startLibrary({ announce, openJob: (id) => jobs?.openJob?.(id) });
     jobs = await startJobs();
     // An admitted job opens in the Jobs card. openJob arrives with the D4 job
     // view (#225); until then the tool card names the job and nothing opens.

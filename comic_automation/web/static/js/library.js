@@ -8,7 +8,7 @@ import { h } from "./h.js";
 
 const PAGE = 100;
 
-export async function startLibrary({ announce } = {}) {
+export async function startLibrary({ announce, openJob } = {}) {
   const $ = (id) => document.getElementById(id);
   let offset = 0, total = 0, query = null, searchAbort = null, suggestAbort = null, settings = null;
 
@@ -159,6 +159,7 @@ export async function startLibrary({ announce } = {}) {
     $("library-plan-tag-row").hidden = !edit;
     $("library-plan-new-tag-row").hidden = action !== "rename";
     $("library-plan-edit-field-row").hidden = !edit;
+    $("library-stage-row").hidden = !edit;
     if (edit) { writeEditCommand(action); return; }
     const name = `${action}-${slug(query.tags)}-${today()}`;
     const destination = action === "quarantine"
@@ -183,6 +184,130 @@ export async function startLibrary({ announce } = {}) {
     "library-plan-tag", "library-plan-new-tag", "library-plan-edit-field"]) {
     $(id).addEventListener("input", writePlanCommand);
   }
+  // ------------------------------------------------------ staged changes
+  let pollTimer = null, pollsLeft = 0, pushBefore = 0, pushInFlight = false;
+  let lastChanges = { pending: [], pushes: [] };
+
+  // Push is off while its own requests are out, and when nothing is staged.
+  function setPushButton() {
+    $("library-push").disabled = pushInFlight || !lastChanges.pending.length;
+  }
+
+  function describePush(push) {
+    const s = push.summary;
+    if (!push.finished_at) return `Push ${push.id} is running.`;
+    if (s?.attention) return `Push ${push.id} needs attention: ${s.attention}.`;
+    if (!s || s.abandoned) return `Push ${push.id} stopped: ${s?.abandoned || "no summary"}.`;
+    const skipped = Object.values(s.skipped || {}).reduce((a, b) => a + b, 0);
+    const parts = [`edited ${s.edited} of ${s.books} books`];
+    if (s.unchanged) parts.push(`${s.unchanged} already as asked`);
+    if (skipped) parts.push(`${skipped} skipped (${Object.entries(s.skipped).map(([why, n]) => `${n} ${why}`).join("; ")})`);
+    const undo = push.undone_at ? " Undone." : s.undo?.attention ? ` Its undo needs attention: ${s.undo.attention}.` : "";
+    return `Last push (${push.id}): ${parts.join(", ")}.${undo}`;
+  }
+
+  function renderChanges(data) {
+    const list = $("library-changes-list");
+    list.replaceChildren(...data.pending.map((change) => {
+      const cancel = h("button", { type: "button", disabled: change.pushing }, change.pushing ? "Pushing…" : "Cancel");
+      cancel.addEventListener("click", () => cancelChange(change.id));
+      const count = change.books === 1 ? "1 book" : `${change.books.toLocaleString()} books`;
+      return h("li", {}, `${change.description}: ${count} `, cancel);
+    }));
+    lastChanges = data;
+    setPushButton();
+    $("library-last-push").textContent = data.pushes.length ? describePush(data.pushes[0]) : "";
+    $("library-changes").hidden = !data.pending.length && !data.pushes.length;
+    return data;
+  }
+
+  async function loadChanges() {
+    try {
+      return renderChanges(await api("GET", "/api/library/changes"));
+    } catch (err) {
+      $("library-push-status").textContent = `Couldn't load staged changes: ${err.message}`;
+      return null;
+    }
+  }
+
+  // After a push starts, refresh until it has finished (or for ten minutes).
+  function watchPush() {
+    clearInterval(pollTimer);
+    pollsLeft = 120;
+    pollTimer = setInterval(async () => {
+      const data = await loadChanges();
+      const latest = data?.pushes?.[0];
+      const busy = data?.pending?.some((change) => change.pushing) || (latest && !latest.finished_at);
+      const done = latest && latest.id > pushBefore && latest.finished_at;
+      if ((done && !busy) || (--pollsLeft <= 0 && !busy)) clearInterval(pollTimer);
+    }, 5000);
+  }
+
+  async function stageChange() {
+    const action = $("library-plan-action").value;
+    const tag = $("library-plan-tag").value.trim();
+    const newTag = $("library-plan-new-tag").value.trim();
+    const say = (text) => { $("library-stage-status").textContent = text; };
+    if (!query || !tag || (action === "rename" && !newTag)) { say("Enter the tag first."); return; }
+    $("library-stage").disabled = true;
+    try {
+      const staged = await api("POST", "/api/library/changes", {
+        operation: action, tag, new_tag: action === "rename" ? newTag : null,
+        field: $("library-plan-edit-field").value,
+        search: { tags: query.tags, match: query.match, field: query.field || null, root: query.root || null },
+      });
+      say(`Staged for ${staged.books.toLocaleString()} ${staged.books === 1 ? "book" : "books"}. Push when you're ready.`);
+      announce?.("Change staged");
+      await loadChanges();
+    } catch (err) {
+      say(`Not staged: ${err.message}`);
+    } finally {
+      $("library-stage").disabled = false;
+    }
+  }
+
+  async function cancelChange(id) {
+    try {
+      await api("POST", `/api/library/changes/${id}/cancel`, {});
+    } catch (err) {
+      $("library-push-status").textContent = `Not cancelled: ${err.message}`;
+    }
+    await loadChanges();
+  }
+
+  async function pushChanges() {
+    const say = (text) => { $("library-push-status").textContent = text; };
+    const tool = "/api/tools/tag_push";
+    const params = { dry_run: false };
+    if (pushInFlight) return;
+    pushInFlight = true;
+    setPushButton();
+    say("Starting the push…");
+    try {
+      const before = await loadChanges();
+      pushBefore = before?.pushes?.[0]?.id || 0;
+      const built = await api("POST", `${tool}/preview`, { params });
+      // The click on Push is the confirmation a normal run asks for.
+      const reply = await api("POST", `${tool}/runs`, { params, seal_digest: built.seal_digest, confirm_normal_run: true });
+      say(reply.spawn === "unconfirmed"
+        ? `Job ${reply.job_id} was accepted, but the console couldn't confirm it started. Watch it in Jobs.`
+        : `Push started as job ${reply.job_id}. It's open in Jobs.`);
+      announce?.(`Job ${reply.job_id} accepted`);
+      watchPush();
+      try { await openJob?.(reply.job_id); } catch { /* the job exists whatever the jobs view does */ }
+    } catch (err) {
+      say(err.status === undefined || err.status >= 500
+        ? "The console didn't confirm the push, so it may or may not have started. Check Jobs before pushing again."
+        : `The push wasn't started: ${err.message}`);
+    } finally {
+      pushInFlight = false;
+      setPushButton();
+    }
+  }
+
+  $("library-stage").addEventListener("click", stageChange);
+  $("library-push").addEventListener("click", pushChanges);
+
   // A remove or rename is nearly always of the tag just searched for.
   $("library-plan-action").addEventListener("change", () => {
     const action = $("library-plan-action").value;
@@ -205,4 +330,7 @@ export async function startLibrary({ announce } = {}) {
   $("library-next").addEventListener("click", () => { offset += PAGE; run(); });
 
   await loadStatus();
+  // A push that was already running when the page loaded is followed to the end too.
+  const latest = (await loadChanges())?.pushes?.[0];
+  if (latest && !latest.finished_at) watchPush();
 }

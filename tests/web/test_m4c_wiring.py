@@ -134,7 +134,8 @@ def test_the_runner_resolves_the_watchers_naming_registry_as_the_server_did(tmp_
                                  state=types.SimpleNamespace(config=server_config))
     sv.Supervisor._spawn(fake, {"job_id": "0" * 26, "nonce": "0" * 32})
     runner_config = load_console_config(toml, captured)
-    assert runner_config.fixed_values == server_config.fixed_values == {"naming.number_style_registry": registry}
+    assert runner_config.fixed_values == server_config.fixed_values
+    assert server_config.fixed_values["naming.number_style_registry"] == registry
 
     watcher = load_registry()["watcher"]
     def argv(config):

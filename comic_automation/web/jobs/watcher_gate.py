@@ -1,4 +1,7 @@
-"""Trusted watcher-only fresh gates; no browser value or display DTO is authority.
+"""Trusted fresh watcher-absence gates; no browser value or display DTO is authority.
+
+They serve the watcher's own start and a normal run of a library writer in
+ABSENCE_WRITERS (the tag push), which must not run beside the watcher.
 
 Admission uses the server's shared observer. A runner owns a separate observer
 and retains its claim until that observer's actual cleanup settles. These gates
@@ -28,6 +31,23 @@ def binding_for(request, seal) -> WatcherStartBinding:
     elif 'watcher_stop' in seal or seal.get('stop_policy') != 'wait':
         raise JobRefused('INVALID_WATCHER_START_REQUEST')
     return WatcherStartBinding.from_document(seal.get('watcher_start'))
+
+
+# Library writers that must not run beside the watcher. A normal (not dry)
+# run takes the same fresh absence proof as the watcher's own start, bound to
+# the watch root read at admission. Maintenance keeps the legacy unknown.
+ABSENCE_WRITERS = frozenset({'tag_push'})
+
+
+def writer_binding(observer) -> WatcherStartBinding:
+    """Bind a library writer's admission to the watch root as it is now."""
+    observer = require_observer(observer)
+    try:
+        return observer.bind_root().binding
+    except FreshObservationRefused as exc:
+        raise JobRefused('WATCHER_RUNNING:' + str(exc)) from None
+    except Exception:
+        raise JobRefused('WATCHER_RUNNING:observation_failed') from None
 
 
 def require_observer(observer) -> WatcherObserver:

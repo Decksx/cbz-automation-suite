@@ -358,10 +358,16 @@ class JobStore:
             raise JobRefused("INVALID_VERIFIED_REQUEST")
         seal = _json(dict(request.seal))
         effects = _json(list(request.effects))
-        # Only the registry-verified watcher service may use fresh absence.
-        # Decode the same immutable snapshot that command.json will carry.
+        # The registry-verified watcher service, and a normal run of a library
+        # writer that must not run beside it, use fresh absence. Decode the
+        # same immutable snapshot that command.json will carry.
         from . import watcher_gate
-        binding = watcher_gate.binding_for(request, json.loads(seal)) if request.tool_id == 'watcher' else None
+        if request.tool_id == 'watcher':
+            binding = watcher_gate.binding_for(request, json.loads(seal))
+        elif request.tool_id in watcher_gate.ABSENCE_WRITERS and request.readonly is False:
+            binding = watcher_gate.writer_binding(self.watcher_start_observer)
+        else:
+            binding = None
         with self._home():
             watcher = False if binding is not None else (
                 self.watcher_observation() if self.watcher_observation else None)

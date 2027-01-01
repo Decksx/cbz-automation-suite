@@ -184,11 +184,11 @@ def test_one_click_on_run_sends_the_values_on_screen_once(console, browser):
         previews = _previews(page)
         sent = _record(page, "/api/tools/maintenance/runs",
                        [lambda route: route.fulfill(status=202, json={"job_id": "01TESTJOB"})])
-        # Both tools are offered; maintenance (first by id) is loaded. This test
+        # Every tool is offered; maintenance (first by id) is loaded. This test
         # never picks the watcher: its preview would observe the real machine.
         expect(page.locator("#tool-pick-row")).to_be_visible()
         assert page.eval_on_selector_all("#tool-pick option", "(os) => os.map((o) => o.value)") == [
-            "maintenance", "watcher"]
+            "maintenance", "tag_push", "watcher"]
         expect(page.locator("#tool-pick")).to_have_value("maintenance")
         assert page.evaluate("[...document.querySelectorAll('#tools input, #tools select')]"
                              ".every((e) => e.labels.length > 0)")

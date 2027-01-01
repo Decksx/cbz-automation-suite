@@ -3,6 +3,7 @@
 What these would catch:
 - the routes answering without a signed-in session;
 - a state-changing method being accepted on a read-only family;
+- staging a tag change touching a book, or a bad change being staged;
 - a missing index being created (or a 500) instead of a clear 404 with the
   command that builds it;
 - a ``root`` outside the configured libraries being searched;
@@ -103,6 +104,49 @@ def test_writes_are_refused(tmp_path):
     app, auth, csrf, *_ = _built(tmp_path)
     res = call(app, "POST", "/api/library/search", headers=post_headers(auth, csrf), body={})
     assert res.status == 405
+
+
+def test_stage_list_and_cancel_tag_changes(tmp_path):
+    app, auth, csrf, comix, manga, _ = _built(tmp_path)
+    books = {p: p.read_bytes() for p in (comix / "a.cbz", comix / "b.cbz", manga / "c.cbz")}
+    post = post_headers(auth, csrf)
+
+    res = call(app, "POST", "/api/library/changes", headers=post, body={
+        "operation": "rename", "tag": "Color", "new_tag": "Colour", "field": "tags",
+        "search": {"tags": ["color"], "match": "exact", "root": str(comix)}})
+    assert res.status == 200 and res.json["books"] == 2
+    res = call(app, "POST", "/api/library/changes", headers=post, body={"operation": "remove", "tag": "Color"})
+    assert res.status == 200 and res.json["books"] == 3  # no search: every book with the tag
+
+    listed = call(app, "GET", "/api/library/changes", headers=auth).json
+    assert [(c["description"], c["books"]) for c in listed["pending"]] == [
+        ('Rename "Color" to "Colour" in Tags', 2), ('Remove "Color" from Tags', 3)]
+    assert listed["pushes"] == []
+    assert all(path.read_bytes() == data for path, data in books.items())  # staging changes no book
+
+    first = listed["pending"][0]["id"]
+    assert call(app, "POST", f"/api/library/changes/{first}/cancel", headers=post, body={}).status == 200
+    again = call(app, "POST", f"/api/library/changes/{first}/cancel", headers=post, body={})
+    assert again.status == 409 and again.json["error"] == "NOT_CANCELLABLE"
+    assert [c["books"] for c in call(app, "GET", "/api/library/changes", headers=auth).json["pending"]] == [3]
+    assert (tmp_path / "state" / "library" / "tag_changes.sqlite3").is_file()
+
+
+def test_staging_refuses_a_bad_change(tmp_path):
+    app, auth, csrf, *_ = _built(tmp_path)
+    post = post_headers(auth, csrf)
+    for body in ({"operation": "add", "tag": "Sepia"},                        # an add needs a search
+                 {"operation": "add", "tag": "a, b", "search": {"tags": ["color"]}},
+                 {"operation": "remove", "tag": "Never There"},              # nothing matches
+                 {"operation": "paint", "tag": "Color"}):
+        res = call(app, "POST", "/api/library/changes", headers=post, body=body)
+        assert res.status == 422, body
+    res = call(app, "POST", "/api/library/changes", headers=post,
+               body={"operation": "remove", "tag": "Color", "search": {"tags": ["color"], "root": "C:\\Elsewhere"}})
+    assert res.status == 422 and res.json["message"] == "root must be one of the configured libraries"
+    assert call(app, "GET", "/api/library/changes", headers=auth).json["pending"] == []
+    assert call(app, "GET", "/api/library/changes/1/cancel", headers=auth).status == 405
+    assert call(app, "POST", "/api/library/changes", body={"operation": "remove", "tag": "Color"}).status in (401, 403)
 
 
 def test_missing_index_is_reported_not_created(tmp_path):
