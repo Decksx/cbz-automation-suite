@@ -8,7 +8,10 @@ command line accepts. Skipped without Playwright or Edge.
 from __future__ import annotations
 
 import json
-import shlex
+import os
+import re
+import shutil
+import subprocess
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -16,7 +19,6 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from comic_automation.library import tag_edit  # noqa: E402
 from comic_automation.library.tag_index import update_index  # noqa: E402
 from test_web_browser_smoke import _login_url, browser  # noqa: E402,F401  (shared Edge fixture)
 from test_web_server import _reap, _start, _wait_for_session  # noqa: E402
@@ -70,6 +72,8 @@ def test_search_shows_counts_pages_and_plain_text_names(library_console, browser
 
     # The plan box writes the exact command for this search, nothing more.
     command = page.locator("#library-plan-command")
+    # Runs pasted anywhere, with the console's Python (see the tag edit test).
+    expect(command).to_have_text(re.compile(r'^Set-Location ".+"; & ".+python\.exe" -m comic_automation\.library\.tag_bulk plan '))
     expect(command).to_contain_text('--tag "color" --match exact --action quarantine --destination '
                                     f'"{library_console["quarantine"]}\\tag-color-')
     expect(command).to_contain_text('--mirror-root "F:\\comics-backup"')
@@ -84,7 +88,7 @@ def test_search_shows_counts_pages_and_plain_text_names(library_console, browser
     expect(page.locator("#library-count")).to_have_text("52 books match. Showing 1-52.")
 
 
-def test_plan_box_writes_a_tag_edit_command_that_plans(library_console, browser, capsys):  # noqa: F811
+def test_plan_box_writes_a_tag_edit_command_that_plans(library_console, browser, tmp_path):  # noqa: F811
     page = browser.new_context().new_page()
     page.goto(_login_url(library_console))
     expect = sync_api.expect
@@ -111,11 +115,14 @@ def test_plan_box_writes_a_tag_edit_command_that_plans(library_console, browser,
     page.fill("#library-plan-new-tag", "Colour")
     expect(command).to_contain_text('--rename "color" "Colour" --field tags --out "')
 
-    # The written command runs as is and plans every match.
-    words = [w[1:-1] if w.startswith('"') else w for w in shlex.split(command.text_content(), posix=False)]
-    assert words[:3] == ["python", "-m", "comic_automation.library.tag_edit"]
-    assert tag_edit.main(words[3:]) == 0
-    assert json.loads(capsys.readouterr().out)["books"] == 106
+    # The written command runs as is, pasted into a new PowerShell window in
+    # another folder, and plans every match. A bare "python -m" didn't (2027-01-01).
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command.text_content()],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["books"] == 106
 
 
 def _record_runs(page, path, reply):
