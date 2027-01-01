@@ -333,6 +333,78 @@ def _books_per_root(database: Path) -> dict[str, int]:
         db.close()
 
 
+def _ops_value(current: str | None, ops: list[dict]) -> str | None:
+    """One field's value after every op in order; None if the tags end up as they were."""
+    value = current
+    for op in ops:
+        step = edited_value(value, op["operation"], op["tag"], op.get("new_tag"))
+        if step is not None:
+            value = step
+    return None if tag_index.split_tags(value) == tag_index.split_tags(current) else value
+
+
+def plan_book(source: Path, root: str, ops: list[dict]) -> tuple[dict | None, str | None]:
+    """Plan every op for one book; returns (entry, None) or (None, reason skipped).
+
+    Each op is ``{"operation", "field", "tag", "new_tag"}``, applied in order.
+    The entry records the book as it is now (size, modification time and the
+    SHA-256 of its ComicInfo), and each field's old and new value.
+    """
+    try:
+        stat = source.stat()
+    except OSError:
+        return None, "missing on disk"
+    try:
+        entry_name, payload = _read_comicinfo(source)
+        changes = {}
+        for field in sorted({op["field"] for op in ops}):
+            current = field_value(payload, field)
+            value = _ops_value(current, [op for op in ops if op["field"] == field])
+            if value is not None:
+                changes[field] = {"old": current or "", "new": value}
+        if not changes:
+            return None, "already as asked"
+        new_payload = edit_payload(payload, changes)
+    except ARCHIVE_ERRORS + XML_ERRORS as exc:
+        return None, f"ComicInfo.xml can't be edited: {exc}"
+    return {
+        "source": str(source),
+        "root": root,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "entry": entry_name,
+        "comicinfo_sha256": _sha256(payload),
+        "new_sha256": _sha256(new_payload),
+        "changes": changes,
+    }, None
+
+
+def edit_payload(payload: bytes, changes: dict[str, dict]) -> bytes:
+    """ComicInfo bytes with each field set to its planned new value, fields in name order."""
+    for field in sorted(changes):
+        payload = rewrite_comicinfo(payload, field, changes[field]["new"])
+    return payload
+
+
+def entry_changes(plan: dict, entry: dict) -> dict[str, dict]:
+    """An entry's changes by field; a one-field plan's entries carry only old/new values."""
+    if "changes" in entry:
+        return entry["changes"]
+    return {plan["field"]: {"old": entry["old_value"], "new": entry["new_value"]}}
+
+
+def backup_notes(index: Path, per_root: Counter) -> list[str]:
+    """Libraries where the edit changes over 10% of the books, with what that means for the backup."""
+    totals = _books_per_root(index)
+    return [
+        f"{count:,} of {totals[library]:,} books in {library} change ({count / totals[library]:.0%}). "
+        "The nightly backup stops when over 10% of a library would go to holding: "
+        "after checking, run it once with -Force."
+        for library, count in sorted(per_root.items())
+        if totals.get(library) and count / totals[library] > BACKUP_HOLD_SHARE
+    ]
+
+
 def plan_digest(plan: dict) -> str:
     """SHA-256 over everything apply acts on (not timestamps or skipped books)."""
     material = {key: plan[key] for key in ("contract", "operation", "tag", "new_tag", "field", "entries")}
@@ -370,6 +442,7 @@ def build_plan(
             raise ValueError("an add needs --tag to choose the books")
         search_tags, search_field, match = [tag], field, "exact"
     index = Path(index)
+    ops = [{"operation": operation, "field": field, "tag": tag, "new_tag": new_tag}]
     entries: list[dict] = []
     skipped: list[dict] = []
     per_root: Counter = Counter()
@@ -383,37 +456,13 @@ def build_plan(
         if (stat.st_size, stat.st_mtime_ns) != (book["file_size"], book["modified_time_ns"]):
             skipped.append({"source": str(source), "reason": "changed since it was indexed"})
             continue
-        try:
-            entry_name, payload = _read_comicinfo(source)
-            current = field_value(payload, field)
-            new_value = edited_value(current, operation, tag, new_tag)
-            new_payload = None if new_value is None else rewrite_comicinfo(payload, field, new_value)
-        except ARCHIVE_ERRORS + XML_ERRORS as exc:
-            skipped.append({"source": str(source), "reason": f"ComicInfo.xml can't be edited: {exc}"})
+        entry, reason = plan_book(source, book["root"], ops)
+        if entry is None:
+            skipped.append({"source": str(source), "reason": reason})
             continue
-        if new_payload is None:
-            skipped.append({"source": str(source), "reason": "already as asked"})
-            continue
-        entries.append({
-            "source": str(source),
-            "root": book["root"],
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "entry": entry_name,
-            "comicinfo_sha256": _sha256(payload),
-            "new_sha256": _sha256(new_payload),
-            "old_value": current or "",
-            "new_value": new_value,
-        })
+        entries.append(entry)
         per_root[book["root"]] += 1
-    totals = _books_per_root(index)
-    notes = [
-        f"{count:,} of {totals[library]:,} books in {library} change ({count / totals[library]:.0%}). "
-        "The nightly backup stops when over 10% of a library would go to holding: "
-        "after checking, run it once with -Force."
-        for library, count in sorted(per_root.items())
-        if totals.get(library) and count / totals[library] > BACKUP_HOLD_SHARE
-    ]
+    notes = backup_notes(index, per_root)
     plan = {
         "contract": PLAN_CONTRACT,
         "created_at": _utc_now(),
@@ -471,7 +520,8 @@ def _refresh_index(plan: dict, indexes: list[int]) -> str:
 
 
 # ------------------------------------------------------------------- apply
-def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) -> dict:
+def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int, progress=None) -> dict:
+    """Carry out a checked plan; ``progress(done, total)`` is called after each book."""
     plan_path = Path(plan_path)
     plan = _check_plan(plan_path, expect_digest, expect_count)
     journal = Journal(journal_path(plan_path))
@@ -488,7 +538,10 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) 
         journal.write(index=index, step="skipped", reason=reason)
         summary["skipped"] += 1
 
+    total = len(plan["entries"])
     for index, entry in enumerate(plan["entries"]):
+        if progress and index:
+            progress(index, total)
         if index in edited:
             summary["already_done"] += 1
             touched.append(index)  # re-read: the run may have stopped before the index refresh
@@ -512,7 +565,7 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) 
             skip(index, "changed since planning")
             continue
         try:
-            new_payload = rewrite_comicinfo(payload, plan["field"], entry["new_value"])
+            new_payload = edit_payload(payload, entry_changes(plan, entry))
         except XML_ERRORS as exc:
             skip(index, f"the edit can't be made: {exc}")
             continue
@@ -531,6 +584,8 @@ def apply_plan(plan_path: str | Path, *, expect_digest: str, expect_count: int) 
         journal.write(index=index, step="edited", size=after.st_size, mtime_ns=after.st_mtime_ns)
         summary["edited"] += 1
         touched.append(index)
+    if progress:
+        progress(total, total)
     summary["index"] = _refresh_index(plan, touched)
     return summary
 
