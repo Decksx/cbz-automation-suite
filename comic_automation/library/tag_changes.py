@@ -13,15 +13,20 @@
     has, with the same checks, journal and undo. ``--dry-run`` reports what
     would change and writes nothing.
 
-    Tag changes can safely be applied twice (adding a tag that is there, or
-    removing one that is gone, changes nothing), so they are applied to each
-    book's current tags, not the ones it had when the change was staged. A push
-    that stops partway resumes on the next push. A book the push skips (it
-    changed between planning and its rewrite, or its ComicInfo.xml can't be
-    edited) is reported in the push's summary and not retried: stage it again.
+    Changes are applied to each book's current tags, not the ones it had when
+    the change was staged. A push that stops partway resumes its own plan on
+    the next push. If that plan file is gone, the push is closed as needing
+    attention and its changes are not applied again: some runs of changes
+    aren't safe to repeat (remove B, then rename A to B, turns an intended B
+    into nothing), and without the plan there's no telling which books it
+    reached. A book the push skips (it changed between planning and its
+    rewrite, or its ComicInfo.xml can't be edited) is reported in the push's
+    summary and not retried: stage it again.
 
 ``undo``
-    Puts back the original ComicInfo.xml of every book one push edited.
+    Puts back the original ComicInfo.xml of every book one push edited. If a
+    book has changed since, it's left alone and the push stays pushed, with
+    the undo's result saved as needing attention; another undo retries it.
 
 Staged changes live in their own SQLite file (``tag_changes.sqlite3``, next
 to the tag index), so rebuilding or deleting the index never loses them.
@@ -54,7 +59,8 @@ CREATE TABLE IF NOT EXISTS changes (
     tag TEXT NOT NULL,
     new_tag TEXT,
     search TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'pushed', 'cancelled', 'undone'))
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'pushed', 'cancelled', 'undone', 'attention'))
 );
 CREATE TABLE IF NOT EXISTS pushes (
     id INTEGER PRIMARY KEY,
@@ -249,6 +255,8 @@ def build_push_plan(index: Path, books: list[dict]) -> dict:
 
 
 NO_CHANGE = "already as asked"
+PLAN_MISSING = ("its plan file {plan} is missing, so its changes weren't applied again. Books it reached before "
+                "it stopped may already have them: check those books, then stage the changes again")
 
 
 def _left_out(plan: dict) -> Counter:
@@ -293,6 +301,23 @@ def _finish(db, push_id: int, plan_path: Path, plan: dict, applied: dict) -> dic
     return {"push": push_id, "plan": str(plan_path), **summary}
 
 
+def _plan_missing(db, push_id: int, plan_path: Path) -> dict:
+    """Close a push whose plan is gone, without applying its changes again.
+
+    Some runs of changes aren't safe to repeat, and without the plan there's no
+    telling which books the push already rewrote, so its changes are marked as
+    needing attention instead of going back in the queue.
+    """
+    message = PLAN_MISSING.format(plan=plan_path)
+    with dal.transaction(db):
+        db.execute("UPDATE change_books SET result='needs attention: plan missing' WHERE push_id=?", (push_id,))
+        db.execute("UPDATE changes SET status='attention' WHERE status='pending' AND id IN "
+                   "(SELECT change_id FROM change_books WHERE push_id=?)", (push_id,))
+        db.execute("UPDATE pushes SET finished_at=?, summary=? WHERE id=?",
+                   (_utc_now(), json.dumps({"attention": message}, ensure_ascii=False), push_id))
+    return {"push": push_id, "attention": message}
+
+
 def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
          dry_run: bool = False, progress=None) -> dict:
     """Apply every pending change, rewriting each book once. See the module docstring."""
@@ -307,12 +332,7 @@ def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
                 return {"books": 0, "message": f"push {open_push['id']} stopped partway; a push resumes it"}
             plan_path = Path(open_push["plan"])
             if not plan_path.exists():
-                # Applying a change twice is harmless, so its books go back to pending.
-                with dal.transaction(db):
-                    db.execute("UPDATE change_books SET push_id=NULL WHERE push_id=?", (open_push["id"],))
-                    db.execute("UPDATE pushes SET finished_at=?, summary=? WHERE id=?",
-                               (_utc_now(), json.dumps({"abandoned": f"{plan_path} is missing"}), open_push["id"]))
-                return push(changes, index, plans_dir, dry_run=dry_run, progress=progress)
+                return _plan_missing(db, open_push["id"], plan_path)
             plan = tag_edit.load_plan(plan_path)
             applied = tag_edit.apply_plan(plan_path, expect_digest=plan["digest"],
                                           expect_count=len(plan["entries"]), progress=progress)
@@ -332,7 +352,7 @@ def push(changes: str | Path, index: str | Path, plans_dir: str | Path, *,
                 "UPDATE change_books SET push_id=? WHERE change_id=? AND path=? AND push_id IS NULL",
                 [(push_id, op["change_id"], book["path"]) for book in books for op in book["ops"]],
             )
-        # A crash before this file is written leaves a push with no plan, which the next push releases.
+        # A crash before this file is written leaves a push with no plan: the next push flags it.
         with open(plan_path, "x", encoding="utf-8") as handle:
             handle.write(json.dumps(plan, indent=1, ensure_ascii=False))
         applied = tag_edit.apply_plan(plan_path, expect_digest=plan["digest"],
@@ -346,16 +366,24 @@ def undo(changes: str | Path, push_id: int) -> dict:
     """Put back the original ComicInfo.xml of every book one push edited."""
     db = connect(changes)
     try:
-        row = db.execute("SELECT plan, finished_at FROM pushes WHERE id=?", (push_id,)).fetchone()
+        row = db.execute("SELECT plan, finished_at, summary FROM pushes WHERE id=?", (push_id,)).fetchone()
         if row is None:
             raise Refused(f"there's no push {push_id}")
         if row["finished_at"] is None:
             raise Refused(f"push {push_id} stopped partway; run push to finish it first")
         counts = tag_edit.undo_plan(row["plan"])
         with dal.transaction(db):
-            db.execute("UPDATE pushes SET undone_at=? WHERE id=?", (_utc_now(), push_id))
-            db.execute("UPDATE changes SET status='undone' WHERE id IN "
-                       "(SELECT change_id FROM change_books WHERE push_id=?)", (push_id,))
+            if counts["skipped"]:
+                # Not undone: the push stays pushed, and another undo retries what was left.
+                counts["attention"] = (f"{counts['skipped']} of the books weren't restored because they "
+                                       "changed after the push")
+                summary = {**json.loads(row["summary"] or "{}"), "undo": counts}
+                db.execute("UPDATE pushes SET summary=? WHERE id=?",
+                           (json.dumps(summary, ensure_ascii=False), push_id))
+            else:
+                db.execute("UPDATE pushes SET undone_at=? WHERE id=?", (_utc_now(), push_id))
+                db.execute("UPDATE changes SET status='undone' WHERE id IN "
+                           "(SELECT change_id FROM change_books WHERE push_id=?)", (push_id,))
     finally:
         db.close()
     return {"push": push_id, **counts}
