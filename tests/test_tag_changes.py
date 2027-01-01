@@ -7,10 +7,12 @@ What these would catch:
   rather than the ones it has now;
 - a dry run writing a plan, a book or a database row;
 - a push that stops partway starting over instead of resuming its plan, or a
-  missing plan leaving the queue stuck;
+  push whose plan went missing being replayed (not every run of changes is
+  safe to repeat) instead of flagged;
 - a change staged while a push runs being swept into that push;
 - cancel dropping a change a push has started on;
-- undo not restoring every book, or leaving the changes marked pushed.
+- undo not restoring every book, or leaving the changes marked pushed, or
+  marking a push undone when a book it couldn't restore is still edited.
 """
 from __future__ import annotations
 
@@ -176,19 +178,31 @@ def test_a_push_that_stops_partway_resumes_its_own_plan(lib, monkeypatch):
     assert tags_of(lib["d"]) == "Monochrome, Later"
 
 
-def test_a_missing_plan_puts_its_books_back_in_the_queue(lib, monkeypatch):
-    stage(lib["changes"], lib["index"], operation="remove", tag="Color")
-    monkeypatch.setattr(tag_edit, "apply_plan", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+def test_a_push_whose_plan_went_missing_is_flagged_not_replayed(lib, monkeypatch):
+    # Codex's case on #336: remove B, then rename A to B. Applied twice, the
+    # second remove takes away the B the first push made.
+    book = [str(lib["c"])]
+    stage(lib["changes"], lib["index"], operation="remove", tag="Big Eyes", paths=book)
+    stage(lib["changes"], lib["index"], operation="rename", tag="Bigeyes", new_tag="Big Eyes", paths=book)
+    monkeypatch.setattr(tag_changes, "_finish", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        do_push(lib)
+        do_push(lib)  # the book is rewritten, then the push stops before it's recorded
     monkeypatch.undo()
+    assert tags_of(lib["c"]) == "Big Eyes"
     for plan in lib["plans"].glob("push-*.json"):
         plan.unlink()
+    rewrites = count_rewrites(monkeypatch)
 
     result = do_push(lib)
 
-    assert result["edited"] == 2
-    assert history(lib["changes"])[1]["summary"]["abandoned"].endswith("is missing")
+    assert "is missing" in result["attention"] and rewrites == []
+    assert tags_of(lib["c"]) == "Big Eyes"
+    assert history(lib["changes"])[0]["summary"]["attention"] == result["attention"]
+    assert pending(lib["changes"]) == []
+    db = tag_changes.connect(lib["changes"], readonly=True)
+    assert {r[0] for r in db.execute("SELECT status FROM changes")} == {"attention"}
+    db.close()
+    assert do_push(lib)["message"] == "nothing is pending"
 
 
 def test_a_change_staged_during_a_push_waits_for_the_next(lib, monkeypatch):
@@ -241,6 +255,30 @@ def test_undo_restores_every_book_a_push_edited(lib):
     assert history(lib["changes"])[0]["undone_at"]
     with pytest.raises(Refused, match="no push"):
         undo(lib["changes"], 99)
+
+
+def test_an_undo_that_leaves_a_book_is_not_marked_undone(lib):
+    stage(lib["changes"], lib["index"], operation="rename", tag="bigeyes", new_tag="Big Eyes")
+    result = do_push(lib)
+    pushed_c = lib["c"].read_bytes()
+    make_book(lib["c"], "Retagged by hand")
+
+    counts = undo(lib["changes"], result["push"])
+
+    assert (counts["restored"], counts["skipped"]) == (1, 1) and "weren't restored" in counts["attention"]
+    assert tags_of(lib["a"]) == "Color, Bigeyes" and tags_of(lib["c"]) == "Retagged by hand"
+    latest = history(lib["changes"])[0]
+    assert latest["undone_at"] is None and latest["summary"]["undo"]["skipped"] == 1
+    assert latest["summary"]["edited"] == 2  # the push's own summary is kept
+    db = tag_changes.connect(lib["changes"], readonly=True)
+    assert {r[0] for r in db.execute("SELECT status FROM changes")} == {"pushed"}
+    db.close()
+
+    lib["c"].write_bytes(pushed_c)  # put the edited book back, and undo again
+    counts = undo(lib["changes"], result["push"])
+
+    assert (counts["restored"], counts["already_restored"], counts["skipped"]) == (1, 1, 0)
+    assert tags_of(lib["c"]) == "Bigeyes" and history(lib["changes"])[0]["undone_at"]
 
 
 # ---------------------------------------------------------------------- CLI
