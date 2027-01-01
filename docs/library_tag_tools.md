@@ -216,7 +216,9 @@ python -m comic_automation.library.tag_changes undo --changes CHANGES --push N
 - Changes are applied to each book's current tags, so a book that changed
   after staging still gets them.
 - **A push that stops partway** resumes on the next push. A change can't be
-  cancelled while a push is working on it. If the push's plan file has gone
+  cancelled while a push is working on it. A push that stopped before its
+  plan was written touched no book, so its changes go back in the queue and
+  are pushed again. If the push's plan file has gone
   missing, the push is marked as needing attention and its changes aren't
   applied again, because some runs of changes aren't safe to repeat (remove
   B, then rename A to B). Check those books and stage the changes again.
