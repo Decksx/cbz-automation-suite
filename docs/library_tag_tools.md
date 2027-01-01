@@ -65,13 +65,13 @@ command to run next.
 ## 4. Apply
 
 ```
-python -m comic_automation.library.tag_bulk apply --plan PLAN.json --expect-digest <digest> --expect-count <n> --attest-quiescent
+python -m comic_automation.library.tag_bulk apply --plan PLAN.json --expect-digest <digest> --expect-count <n>
 ```
 
-- **It refuses to run** unless all of these hold:
-  - the digest and count match the plan file;
-  - the plan wasn't edited after it was made;
-  - the operator attests that the watcher and Camelia are stopped.
+Stop the watcher and Camelia first: they move books too.
+
+- **It refuses to run** unless the digest and count match the plan file and
+  the plan wasn't edited after it was made.
 - **Every book is re-checked** just before it moves, by size and modification
   time. A changed book is skipped, not moved. Nothing is ever overwritten.
 - **Across drives** (X: to F:), a move copies to `<target>.partial`, flushes it,
@@ -94,7 +94,7 @@ python -m comic_automation.library.tag_bulk apply --plan PLAN.json --expect-dige
 ## 5. Undo
 
 ```
-python -m comic_automation.library.tag_bulk undo --plan PLAN.json --attest-quiescent
+python -m comic_automation.library.tag_bulk undo --plan PLAN.json
 ```
 
 - It moves every book and backup copy the journal records as moved back to
@@ -107,5 +107,5 @@ python -m comic_automation.library.tag_bulk undo --plan PLAN.json --attest-quies
 - Editing the tags themselves inside the CBZ.
 - Applying a plan from the browser. The console stays read-only for library
   writes until the watcher state can be confirmed (M6).
-- The library writer gate. No writer takes it yet, so apply relies on the
-  quiescence attestation, as `canonical_apply` does on unenforced roots.
+- The library writer gate. No writer takes it yet, so stopping the watcher
+  and Camelia before an apply or undo is up to you.
