@@ -174,3 +174,47 @@ def test_search_against_a_missing_index_fails_instead_of_creating_one(tmp_path):
     with pytest.raises(FileNotFoundError):
         search(missing, ["color"])
     assert not missing.exists()
+
+
+def test_contains_match_finds_prefixed_tags_and_escapes_wildcards(tmp_path):
+    root = tmp_path / "Comix"
+    make_book(root / "a.cbz", tags="Other: AI Generated, Color")
+    make_book(root / "b.cbz", tags="AI Generated")
+    make_book(root / "c.cbz", tags="aixgenerated")
+    db = tmp_path / "index.sqlite3"
+    update_index(db, [root])
+
+    assert search(db, ["ai generated"])["total"] == 1
+    assert search(db, ["ai generated"], match="contains")["total"] == 2
+    # "_" and "%" are literal, not LIKE wildcards.
+    assert search(db, ["ai_generated"], match="contains")["total"] == 0
+    assert search(db, ["%"], match="contains")["total"] == 0
+    with pytest.raises(ValueError):
+        search(db, ["x"], match="regex")
+
+
+def test_index_status_reports_books_and_last_scan(tmp_path):
+    root = tmp_path / "Comix"
+    make_book(root / "a.cbz", tags="Color")
+    (root / "broken.cbz").write_bytes(b"not a zip")
+    db = tmp_path / "index.sqlite3"
+    with pytest.raises(FileNotFoundError):
+        tag_index.index_status(db)
+    update_index(db, [root])
+
+    status = tag_index.index_status(db)
+    assert status["books"] == 2 and status["unreadable"] == 1
+    assert status["last_scan"]["roots"] == [str(root)] and status["last_scan"]["seen"] == 2
+
+
+def test_index_status_lists_every_indexed_root_after_a_partial_update(tmp_path):
+    comix, manga = tmp_path / "Comix", tmp_path / "Manga"
+    make_book(comix / "a.cbz", tags="Color")
+    make_book(manga / "b.cbz", tags="Color")
+    db = tmp_path / "index.sqlite3"
+    update_index(db, [comix, manga])
+    update_index(db, [manga])  # Manga alone: Comix's books stay indexed
+
+    status = tag_index.index_status(db)
+    assert status["last_scan"]["roots"] == [str(manga)]
+    assert status["roots"] == sorted([str(comix), str(manga)]) and status["books"] == 2
