@@ -21,6 +21,7 @@ from comic_automation.web import state_dir as sd, watcher_observer as w
 from comic_automation.web.jobs import runner as r, watcher_gate as gate, win32
 from comic_automation.web.jobs.launch_spec import FileSeal, LaunchSpec, WatcherStartBinding
 from comic_automation.web.jobs.store import JobRefused, JobStore, VerifiedRequest
+from comic_automation.web.watcher_mutex import read_watch_root
 from web_support import private_dir
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows private ledger and runner claim')
@@ -160,6 +161,50 @@ def test_watcher_absence_does_not_grant_normal_maintenance_permission(fixture):
     request = VerifiedRequest('maintenance', 'tester', {'fixture': True}, readonly=False, dry_run=False)
     with pytest.raises(JobRefused, match='WATCHER_UNKNOWN'):
         store(request=request, watcher_start_observer=obs).admit({})
+
+
+def _push(dry_run=False):
+    return VerifiedRequest('tag_push', 'tester', {'fixture': True}, readonly=dry_run, dry_run=dry_run,
+                           effects=('writes_files',))
+
+
+def _watch_root(tmp_path):
+    intake = tmp_path / 'intake'
+    intake.mkdir()
+    source = tmp_path / 'watcher_fixture.py'
+    source.write_text(f'WATCH_FOLDER = {str(intake)!r}\nraise AssertionError("never import this fixture")\n')
+    return read_watch_root(source)
+
+
+def test_a_tag_push_is_admitted_when_the_watcher_is_freshly_absent(fixture, tmp_path):
+    # The production server's legacy observation is always unknown, so without
+    # this a normal push would be refused even with the watcher stopped.
+    _, _, _, observer, store, _, _, _ = fixture
+    root = _watch_root(tmp_path)
+    obs = observer(lambda *a, **k: stopped(identity_key=root.mutex_name), source=root.source)
+    row = store(request=_push(), watcher_start_observer=obs).admit({})
+    assert (row['tool_id'], row['state'], row['readonly']) == ('tag_push', 'admitted', 0)
+
+
+@pytest.mark.parametrize('seen', ['running', 'unknown', 'other root'])
+def test_a_tag_push_is_refused_unless_the_watcher_is_freshly_absent(fixture, tmp_path, seen):
+    state, _, _, observer, store, _, _, _ = fixture
+    root = _watch_root(tmp_path)
+    result = {'running': stopped(identity_key=root.mutex_name, state='running', owner='external'),
+              'unknown': w.unknown(), 'other root': stopped()}[seen]
+    obs = observer(lambda *a, **k: result, source=root.source)
+    with pytest.raises(JobRefused, match='^WATCHER_RUNNING:'):
+        store(request=_push(), watcher_start_observer=obs).admit({})
+    with pytest.raises(JobRefused, match='^WATCHER_RUNNING:'):
+        store(request=_push()).admit({})  # no observer at all
+    assert rows(state) == []
+
+
+def test_a_dry_run_push_never_asks_about_the_watcher(fixture):
+    _, _, _, observer, store, _, _, _ = fixture
+    obs = observer(lambda *a, **k: pytest.fail('a dry run must not observe the watcher'))
+    row = store(request=_push(dry_run=True), watcher_start_observer=obs).admit({})
+    assert (row['tool_id'], row['readonly']) == ('tag_push', 1)
 
 
 def test_expiry_is_consumed_after_waiting_for_the_sqlite_write_slot(fixture, monkeypatch):
