@@ -125,6 +125,27 @@ def test_book_changing_during_read_is_not_stored(tmp_path, monkeypatch):
     assert book.exists()
 
 
+def test_a_book_unreadable_last_time_is_read_again(tmp_path, monkeypatch):
+    # 2027-01-01: 20 books stayed errors after David fixed their permissions.
+    # The fix changed neither their size nor their date, so the update skipped them.
+    root = tmp_path / "Comix"
+    make_book(root / "locked.cbz", "color")
+    db = tmp_path / "index.sqlite3"
+    real = tag_index.inspect_cbz
+
+    def denied(path, **kw):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(tag_index, "inspect_cbz", denied)
+    assert update_index(db, [root]).errors == 1
+    monkeypatch.setattr(tag_index, "inspect_cbz", real)
+
+    summary = update_index(db, [root])
+
+    assert (summary.updated, summary.errors) == (1, 0)
+    assert {Path(b["path"]).name for b in search(db, ["color"])["books"]} == {"locked.cbz"}
+
+
 def test_unreadable_archive_is_recorded_as_error_without_tags(tmp_path):
     root = tmp_path / "Comix"
     (root / "broken.cbz").parent.mkdir(parents=True)
