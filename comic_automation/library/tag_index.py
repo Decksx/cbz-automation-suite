@@ -249,8 +249,9 @@ def update_index(
             ).lastrowid
         for root in root_paths:
             known = {
-                row["path"].casefold(): (row["file_size"], row["modified_time_ns"])
-                for row in db.execute("SELECT path, file_size, modified_time_ns FROM books WHERE root=?", (str(root),))
+                row["path"].casefold(): (row["file_size"], row["modified_time_ns"], row["status"])
+                for row in db.execute(
+                    "SELECT path, file_size, modified_time_ns, status FROM books WHERE root=?", (str(root),))
             }
             seen: set[str] = set()
             changed: list[tuple[Path, os.stat_result, bool]] = []
@@ -263,7 +264,9 @@ def update_index(
                 seen.add(key)
                 summary.seen += 1
                 previous = known.get(key)
-                if previous == (stat.st_size, stat.st_mtime_ns):
+                # A book that couldn't be read last time is read again: fixing
+                # its permissions changes neither its size nor its date.
+                if previous and previous[:2] == (stat.st_size, stat.st_mtime_ns) and previous[2] != "error":
                     continue
                 changed.append((path, stat, previous is None))
                 if len(changed) >= COMMIT_EVERY:

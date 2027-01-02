@@ -13,7 +13,8 @@ python -m comic_automation.library.tag_index --database "<state dir>\library\tag
 - It only reads the library. The index is its own SQLite file, a cache that
   can be deleted and rebuilt at any time.
 - The first build of about 79,000 books took 8.5 minutes (2026-12-22). Later
-  runs re-read only new or changed books.
+  runs re-read only new or changed books, and books that couldn't be read last
+  time (a permissions fix changes neither a book's size nor its date).
 - The console's **Library tags** card shows the exact command for the
   configured libraries, and when the last scan finished.
 - The index can lag the library. Everything below re-checks each file
